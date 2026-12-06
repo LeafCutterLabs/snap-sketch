@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SnapSketch — Flat Layout Sketcher</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="topbar-group brand-group">
+        <div class="brand-mark" aria-hidden="true">
+          <span class="bm-sq"></span>
+          <span class="bm-circ"></span>
+        </div>
+        <span class="brand-name">SnapSketch</span>
+      </div>
+
+      <div class="topbar-divider"></div>
+
+      <!-- Canvas Size -->
+      <div class="topbar-group">
+        <label class="field-label" for="canvas-preset">Canvas</label>
+        <select id="canvas-preset" class="select-input" title="Canvas size presets">
+          <option value="1200x800">1200 × 800 (3:2)</option>
+          <option value="1280x720">1280 × 720 (16:9)</option>
+          <option value="1080x1080">1080 × 1080 (Square)</option>
+          <option value="800x1000">800 × 1000 (Portrait)</option>
+          <option value="1600x900">1600 × 900 (Wide)</option>
+          <option value="390x844">390 × 844 (Mobile)</option>
+          <option value="custom">Custom</option>
+        </select>
+        <div class="dim-inputs">
+          <input id="canvas-width" type="number" min="100" max="4000" step="10" value="1200" aria-label="Canvas width" />
+          <span class="dim-x">×</span>
+          <input id="canvas-height" type="number" min="100" max="4000" step="10" value="800" aria-label="Canvas height" />
+        </div>
+        <div class="bg-swatches" title="Canvas background">
+          <button class="mini-swatch active" data-bg="#FFFFFF" style="background:#FFFFFF" title="White canvas"></button>
+          <button class="mini-swatch" data-bg="#F4F4F0" style="background:#F4F4F0" title="Warm paper"></button>
+          <button class="mini-swatch" data-bg="#1F2428" style="background:#1F2428" title="Dark slate"></button>
+          <button class="mini-swatch transparent-swatch" data-bg="transparent" title="Transparent background"></button>
+        </div>
+      </div>
+
+      <div class="topbar-divider"></div>
+
+      <!-- Grid & Snap Controls -->
+      <div class="topbar-group">
+        <button id="btn-show-grid" class="chip-btn active" title="Toggle visible grid (G)">Grid</button>
+        <select id="grid-size" class="select-input compact" title="Grid spacing">
+          <option value="10">10px</option>
+          <option value="16">16px</option>
+          <option value="20" selected>20px</option>
+          <option value="24">24px</option>
+          <option value="40">40px</option>
+        </select>
+        <button id="btn-snap-grid" class="chip-btn active" title="Snap positions & sizes to grid">Snap Grid</button>
+        <button id="btn-snap-smart" class="chip-btn active" title="Snap edges, centers, and matching shape sizes">Smart Snap</button>
+      </div>
+
+      <div class="topbar-divider"></div>
+
+      <!-- History & Zoom -->
+      <div class="topbar-group">
+        <button id="btn-undo" class="icon-btn" title="Undo (Ctrl+Z)" disabled>↶</button>
+        <button id="btn-redo" class="icon-btn" title="Redo (Ctrl+Y)" disabled>↷</button>
+        <button id="btn-zoom-out" class="icon-btn" title="Zoom out">−</button>
+        <button id="btn-zoom-fit" class="chip-btn" title="Fit canvas to view">100%</button>
+        <button id="btn-zoom-in" class="icon-btn" title="Zoom in">+</button>
+      </div>
+
+      <div class="topbar-spacer"></div>
+
+      <!-- Export Actions -->
+      <div class="topbar-group">
+        <button id="btn-clear" class="btn-secondary" title="Clear canvas">Clear</button>
+        <button id="btn-export-svg" class="btn-secondary" title="Download SVG">SVG</button>
+        <button id="btn-download-png" class="btn-secondary" title="Download PNG">Download PNG</button>
+        <button id="btn-copy-png" class="btn-primary" title="Copy crisp PNG to clipboard for instant pasting">Copy PNG</button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <div class="workspace">
+      <!-- Left Tool Rail -->
+      <aside class="tool-rail" aria-label="Drawing tools">
+        <button class="tool-btn active" data-tool="select" title="Select / Move / Resize (V)">
+          <svg viewBox="0 0 24 24" width="20" height="20"><path d="M5 3l14 9-6.5 1.5L10 20 5 3z" fill="currentColor"/></svg>
+          <span>Select</span>
+          <kbd>V</kbd>
+        </button>
+        <div class="rail-sep"></div>
+        <button class="tool-btn" data-tool="square" title="Square — locked 1:1 (S)">
+          <svg viewBox="0 0 24 24" width="20" height="20"><rect x="4" y="4" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+          <span>Square</span>
+          <kbd>S</kbd>
+        </button>
+        <button class="tool-btn" data-tool="rect" title="Rectangle (R)">
+          <svg viewBox="0 0 24 24" width="20" height="20"><rect x="3" y="6" width="18" height="12" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+          <span>Rect</span>
+          <kbd>R</kbd>
+        </button>
+        <button class="tool-btn" data-tool="circle" title="Circle — locked 1:1 (C)">
+          <svg viewBox="0 0 24 24" width="20" height="20"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+          <span>Circle</span>
+          <kbd>C</kbd>
+        </button>
+        <button class="tool-btn" data-tool="ellipse" title="Oval / Ellipse (O)">
+          <svg viewBox="0 0 24 24" width="20" height="20"><ellipse cx="12" cy="12" rx="9" ry="6" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+          <span>Oval</span>
+          <kbd>O</kbd>
+        </button>
+        <button class="tool-btn" data-tool="triangle" title="Triangle (T)">
+          <svg viewBox="0 0 24 24" width="20" height="20"><polygon points="12,4 21,19 3,19" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+          <span>Triangle</span>
+          <kbd>T</kbd>
+        </button>
+        <button class="tool-btn" data-tool="line" title="Line (L)">
+          <svg viewBox="0 0 24 24" width="20" height="20"><line x1="4" y1="20" x2="20" y2="4" stroke="currentColor" stroke-width="2"/></svg>
+          <span>Line</span>
+          <kbd>L</kbd>
+        </button>
+        <button class="tool-btn" data-tool="arrow" title="Arrow (A)">
+          <svg viewBox="0 0 24 24" width="20" height="20"><line x1="4" y1="20" x2="19" y2="5" stroke="currentColor" stroke-width="2"/><polyline points="10,5 19,5 19,14" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+          <span>Arrow</span>
+          <kbd>A</kbd>
+        </button>
+        <button class="tool-btn" data-tool="text" title="Text Label (X)">
+          <svg viewBox="0 0 24 24" width="20" height="20"><path d="M5 6h14M12 6v13M9 19h6" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+          <span>Label</span>
+          <kbd>X</kbd>
+        </button>
+
+        <div class="rail-spacer"></div>
+        <div class="rail-hint" title="Hold Alt while dragging or resizing to temporarily disable snapping">
+          Hold <kbd>Alt</kbd> free
+        </div>
+      </aside>
+
+      <!-- Canvas Stage -->
+      <main class="stage-wrap" id="stage-wrap">
+        <div class="canvas-shell" id="canvas-shell">
+          <canvas id="sketch-canvas"></canvas>
+          <input id="inline-label-input" type="text" class="inline-label-input hidden" placeholder="Label..." />
+        </div>
+        <div class="status-bar" id="status-bar">
+          <span id="status-coords">0, 0</span>
+          <span id="status-selection">No selection — double-click any shape to label</span>
+          <span id="status-snap-info"></span>
+        </div>
+      </main>
+
+      <!-- Right Inspector -->
+      <aside class="inspector">
+        <!-- Color Target & Style Mode -->
+        <section class="panel-section">
+          <div class="section-header">
+            <h2 class="section-title">Appearance</h2>
+            <div class="quick-style-pills">
+              <button id="btn-style-filled" class="pill-btn" title="Solid fill, no outline">Filled</button>
+              <button id="btn-style-outlined" class="pill-btn" title="Outline only, no fill">Outline</button>
+              <button id="btn-style-both" class="pill-btn" title="Lighter fill + darker outline">Both</button>
+            </div>
+          </div>
+
+          <!-- Fill & Stroke Selector Tabs -->
+          <div class="target-tabs">
+            <button id="tab-fill" class="target-tab active" data-target="fill">
+              <span class="tab-swatch" id="swatch-fill-preview"></span>
+              <span class="tab-text">Fill</span>
+              <label class="mini-toggle" title="Toggle fill on/off" onclick="event.stopPropagation()">
+                <input id="toggle-fill" type="checkbox" checked />
+                <span>On</span>
+              </label>
+            </button>
+            <button id="tab-stroke" class="target-tab" data-target="stroke">
+              <span class="tab-swatch stroke-preview" id="swatch-stroke-preview"></span>
+              <span class="tab-text">Stroke</span>
+              <label class="mini-toggle" title="Toggle stroke on/off" onclick="event.stopPropagation()">
+                <input id="toggle-stroke" type="checkbox" checked />
+                <span>On</span>
+              </label>
+            </button>
+          </div>
+
+          <!-- Active Color Picker + Hex + Shade Stepper -->
+          <div class="color-control-row">
+            <input id="color-picker" type="color" value="#E04F4F" aria-label="Pick color" />
+            <input id="color-hex" type="text" class="hex-input" value="#E04F4F" maxlength="7" aria-label="Hex color" />
+            <div class="stepper-group" title="Step shade lighter or darker">
+              <button id="btn-step-lighter" class="step-btn" title="Step 1 shade lighter">+ Light</button>
+              <button id="btn-step-darker" class="step-btn" title="Step 1 shade darker">− Dark</button>
+            </div>
+          </div>
+
+          <!-- Discrete 9-step Flat Shade Ramp -->
+          <div class="sub-label-row">
+            <span class="sub-label">Shades (click to pick)</span>
+            <button id="btn-sync-tint" class="link-btn" title="Set fill 2 steps lighter than stroke">Fill = lighter stroke</button>
+          </div>
+          <div id="shade-ramp" class="swatch-row shade-ramp"></div>
+
+          <!-- Stroke Width & Style -->
+          <div class="stroke-controls">
+            <div class="sub-label-row">
+              <span class="sub-label">Stroke Width</span>
+              <span id="stroke-width-val" class="mono-val">3px</span>
+            </div>
+            <div class="stroke-row">
+              <input id="stroke-width" type="range" min="1" max="20" value="3" />
+              <div class="width-presets">
+                <button class="num-pill" data-sw="1">1</button>
+                <button class="num-pill active" data-sw="3">3</button>
+                <button class="num-pill" data-sw="6">6</button>
+                <button class="num-pill" data-sw="10">10</button>
+              </div>
+              <button id="btn-stroke-dash" class="chip-btn compact" title="Toggle dashed outline">Dash</button>
+            </div>
+          </div>
+
+          <!-- Corner Radius (for Rect / Square) -->
+          <div class="stroke-controls">
+            <div class="sub-label-row">
+              <span class="sub-label">Corner Radius</span>
+              <span id="corner-radius-val" class="mono-val">0px</span>
+            </div>
+            <div class="stroke-row">
+              <input id="corner-radius" type="range" min="0" max="48" step="2" value="0" />
+              <div class="width-presets">
+                <button class="num-pill active" data-cr="0">0</button>
+                <button class="num-pill" data-cr="8">8</button>
+                <button class="num-pill" data-cr="16">16</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Color Schemes & Canvas Palette -->
+        <section class="panel-section">
+          <div class="section-header">
+            <h2 class="section-title">Color Schemes</h2>
+            <select id="scheme-mode" class="select-input compact" title="Matching color harmony">
+              <option value="complementary">Complementary</option>
+              <option value="analogous">Analogous</option>
+              <option value="triadic">Triadic</option>
+              <option value="split">Split-Comp</option>
+              <option value="monochrome">Monochrome</option>
+            </select>
+          </div>
+          <div class="sub-label">Matches active color</div>
+          <div id="scheme-swatches" class="swatch-row scheme-row"></div>
+
+          <div class="sub-label-row spaced-top">
+            <span class="sub-label">In Use on Canvas</span>
+          </div>
+          <div id="canvas-colors" class="swatch-row wrap-row">
+            <span class="empty-hint">Draw a shape to collect colors</span>
+          </div>
+
+          <div class="sub-label-row spaced-top">
+            <span class="sub-label">Flat Starter Palette</span>
+          </div>
+          <div id="starter-palette" class="swatch-row wrap-row"></div>
+        </section>
+
+        <!-- Geometry, Alignment & Layering -->
+        <section class="panel-section" id="geometry-section">
+          <div class="section-header">
+            <h2 class="section-title">Layout & Size</h2>
+            <span id="sel-type-badge" class="type-badge">None</span>
+          </div>
+          <div class="geom-grid">
+            <label class="geom-field"><span>X</span><input id="prop-x" type="number" step="1" disabled /></label>
+            <label class="geom-field"><span>Y</span><input id="prop-y" type="number" step="1" disabled /></label>
+            <label class="geom-field"><span>W</span><input id="prop-w" type="number" min="4" step="1" disabled /></label>
+            <label class="geom-field"><span>H</span><input id="prop-h" type="number" min="4" step="1" disabled /></label>
+          </div>
+
+          <div class="sub-label spaced-top">Label Text</div>
+          <input id="prop-label" type="text" class="text-input" placeholder="Optional shape label..." disabled />
+
+          <div class="sub-label spaced-top">Align & Arrange</div>
+          <div class="action-grid">
+            <button class="act-btn" data-align="left" title="Align left">◧ L</button>
+            <button class="act-btn" data-align="center-x" title="Center horizontally">◫ CX</button>
+            <button class="act-btn" data-align="right" title="Align right">◨ R</button>
+            <button class="act-btn" data-align="top" title="Align top">⬒ T</button>
+            <button class="act-btn" data-align="center-y" title="Center vertically">⬓ CY</button>
+            <button class="act-btn" data-align="bottom" title="Align bottom">⬓ B</button>
+          </div>
+          <div class="action-grid spaced-top-sm">
+            <button class="act-btn" id="btn-match-size" title="Match selected shapes to the first selected shape's size">Match Size</button>
+            <button class="act-btn" id="btn-duplicate" title="Duplicate (Ctrl+D)">Duplicate</button>
+            <button class="act-btn" id="btn-bring-front" title="Bring to front">Front</button>
+            <button class="act-btn" id="btn-send-back" title="Send to back">Back</button>
+            <button class="act-btn danger" id="btn-delete" title="Delete (Del)">Delete</button>
+          </div>
+        </section>
+      </aside>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
