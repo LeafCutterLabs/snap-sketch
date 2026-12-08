@@ -35,6 +35,10 @@ const state = {
     strokeDash: false,
     cornerRadius: 0,
   },
+  layers: [
+    { id: 1, name: 'Layer 1', visible: true, locked: false, opacity: 1 },
+  ],
+  activeLayerId: 1,
   shapes: [],
   selectedIds: [],
   clipboard: [],
@@ -49,6 +53,7 @@ const state = {
 };
 
 let nextId = 1;
+let nextLayerId = 2;
 let interaction = null; // { mode: 'draw'|'move'|'resize'|'marquee'|'endpoint', ... }
 let toastTimer = null;
 
@@ -75,6 +80,51 @@ function getPrimarySelected() {
   return state.shapes.find(s => s.id === state.selectedIds[0]) || null;
 }
 
+function getLayerById(id) {
+  return state.layers.find(l => l.id === id) || null;
+}
+
+function getActiveLayer() {
+  return getLayerById(state.activeLayerId) || state.layers[state.layers.length - 1];
+}
+
+function ensureLayers() {
+  if (!Array.isArray(state.layers) || state.layers.length === 0) {
+    state.layers = [{ id: 1, name: 'Layer 1', visible: true, locked: false, opacity: 1 }];
+  }
+  state.layers = state.layers.map((l, idx) => ({
+    id: typeof l.id === 'number' ? l.id : idx + 1,
+    name: l.name || `Layer ${idx + 1}`,
+    visible: l.visible !== false,
+    locked: !!l.locked,
+    opacity: typeof l.opacity === 'number' ? Math.max(0.1, Math.min(1, l.opacity)) : 1,
+  }));
+  const maxLId = state.layers.reduce((m, l) => Math.max(m, l.id), 0);
+  if (nextLayerId <= maxLId) nextLayerId = maxLId + 1;
+  if (!getLayerById(state.activeLayerId)) {
+    state.activeLayerId = state.layers[state.layers.length - 1].id;
+  }
+  const fallbackId = state.layers[0].id;
+  for (const s of state.shapes) {
+    if (!getLayerById(s.layerId)) s.layerId = fallbackId;
+  }
+}
+
+function isShapeVisible(s) {
+  const layer = getLayerById(s.layerId);
+  return !!(layer && layer.visible);
+}
+
+function isShapeEditable(s) {
+  const layer = getLayerById(s.layerId);
+  return !!(layer && layer.visible && !layer.locked);
+}
+
+function getVisibleShapes(excludeIds = []) {
+  const excl = new Set(excludeIds);
+  return state.shapes.filter(s => !excl.has(s.id) && isShapeVisible(s));
+}
+
 function showToast(msg) {
   const el = $('toast');
   el.textContent = msg;
@@ -92,6 +142,9 @@ function saveToStorage() {
       snapGrid: state.snapGrid,
       snapSmart: state.snapSmart,
       defaults: state.defaults,
+      layers: state.layers,
+      activeLayerId: state.activeLayerId,
+      nextLayerId,
       shapes: state.shapes,
       nextId,
     };
@@ -104,7 +157,10 @@ function saveToStorage() {
 function loadFromStorage() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return;
+    if (!raw) {
+      ensureLayers();
+      return;
+    }
     const data = JSON.parse(raw);
     if (data.canvas) state.canvas = { ...state.canvas, ...data.canvas };
     if (typeof data.showGrid === 'boolean') state.showGrid = data.showGrid;
@@ -112,17 +168,23 @@ function loadFromStorage() {
     if (typeof data.snapGrid === 'boolean') state.snapGrid = data.snapGrid;
     if (typeof data.snapSmart === 'boolean') state.snapSmart = data.snapSmart;
     if (data.defaults) state.defaults = { ...state.defaults, ...data.defaults };
+    if (Array.isArray(data.layers)) state.layers = data.layers;
+    if (typeof data.activeLayerId === 'number') state.activeLayerId = data.activeLayerId;
+    if (typeof data.nextLayerId === 'number') nextLayerId = data.nextLayerId;
     if (Array.isArray(data.shapes)) state.shapes = data.shapes;
     if (typeof data.nextId === 'number') nextId = data.nextId;
     else nextId = state.shapes.reduce((m, s) => Math.max(m, s.id), 0) + 1;
   } catch {
     // Ignore corrupted storage
   }
+  ensureLayers();
 }
 
 function pushHistory() {
   const snapshot = JSON.stringify({
     canvas: state.canvas,
+    layers: state.layers,
+    activeLayerId: state.activeLayerId,
     shapes: state.shapes,
   });
   if (state.history[state.historyIndex] === snapshot) return;
@@ -149,8 +211,14 @@ function redo() {
 function restoreSnapshot(raw) {
   const snap = JSON.parse(raw);
   state.canvas = snap.canvas;
+  if (Array.isArray(snap.layers)) state.layers = snap.layers;
+  if (typeof snap.activeLayerId === 'number') state.activeLayerId = snap.activeLayerId;
   state.shapes = snap.shapes;
-  state.selectedIds = state.selectedIds.filter(id => state.shapes.some(s => s.id === id));
+  ensureLayers();
+  state.selectedIds = state.selectedIds.filter(id => {
+    const s = state.shapes.find(item => item.id === id);
+    return s && isShapeEditable(s);
+  });
   syncCanvasSizeUI();
   resizeCanvasElement();
   updateHistoryButtons();
@@ -542,8 +610,14 @@ function render() {
     drawGrid(ctx, state.canvas.w, state.canvas.h, state.gridSize);
   }
 
-  for (const s of state.shapes) {
-    drawShape(ctx, s);
+  for (const layer of state.layers) {
+    if (!layer.visible) continue;
+    ctx.save();
+    ctx.globalAlpha = layer.opacity;
+    for (const s of state.shapes) {
+      if (s.layerId === layer.id) drawShape(ctx, s);
+    }
+    ctx.restore();
   }
 
   drawSelectionOverlay(ctx);
@@ -580,8 +654,13 @@ function hitTestShape(s, px, py) {
 }
 
 function findTopShapeAt(px, py) {
-  for (let i = state.shapes.length - 1; i >= 0; i--) {
-    if (hitTestShape(state.shapes[i], px, py)) return state.shapes[i];
+  for (let li = state.layers.length - 1; li >= 0; li--) {
+    const layer = state.layers[li];
+    if (!layer.visible || layer.locked) continue;
+    for (let i = state.shapes.length - 1; i >= 0; i--) {
+      const s = state.shapes[i];
+      if (s.layerId === layer.id && hitTestShape(s, px, py)) return s;
+    }
   }
   return null;
 }
@@ -723,11 +802,20 @@ function onPointerDown(evt) {
     return;
   }
 
+  // Guard against drawing on a hidden or locked active layer
+  const activeLayer = getActiveLayer();
+  if (!activeLayer || !activeLayer.visible || activeLayer.locked) {
+    const reason = !activeLayer?.visible ? 'hidden' : 'locked';
+    showToast(`"${activeLayer?.name || 'Layer'}" is ${reason} — unhide/unlock or switch layer`);
+    return;
+  }
+
   // Text tool: instant placement + inline label editor
   if (state.tool === 'text') {
-    const sp = snapPoint(pt, state.shapes, opts);
+    const sp = snapPoint(pt, getVisibleShapes(), opts);
     const shape = {
       id: nextId++,
+      layerId: activeLayer.id,
       type: 'text',
       x: sp.x,
       y: sp.y - 14,
@@ -753,9 +841,10 @@ function onPointerDown(evt) {
   }
 
   // Drawing a new shape
-  const sp = snapPoint(pt, state.shapes, opts);
+  const sp = snapPoint(pt, getVisibleShapes(), opts);
   const newShape = {
     id: nextId++,
+    layerId: activeLayer.id,
     type: state.tool,
     x: sp.x,
     y: sp.y,
@@ -809,7 +898,7 @@ function onPointerMove(evt) {
     const dy = pt.y - interaction.startPt.y;
     if (Math.abs(dx) > 1 || Math.abs(dy) > 1) interaction.moved = true;
 
-    const others = state.shapes.filter(s => !state.selectedIds.includes(s.id));
+    const others = getVisibleShapes(state.selectedIds);
     const proposed = {
       x: interaction.groupRect.x + dx,
       y: interaction.groupRect.y + dy,
@@ -841,7 +930,7 @@ function onPointerMove(evt) {
   if (interaction.mode === 'endpoint') {
     const s = state.shapes.find(item => item.id === interaction.shapeId);
     if (!s) return;
-    const others = state.shapes.filter(item => item.id !== s.id);
+    const others = getVisibleShapes([s.id]);
     const sp = snapPoint(pt, others, opts);
     if (interaction.pointId === 'p1') {
       s.x = sp.x;
@@ -858,7 +947,7 @@ function onPointerMove(evt) {
   if (interaction.mode === 'draw') {
     const s = state.shapes.find(item => item.id === interaction.shapeId);
     if (!s) return;
-    const others = state.shapes.filter(item => item.id !== s.id);
+    const others = getVisibleShapes([s.id]);
 
     if (Math.hypot(pt.x - interaction.startX, pt.y - interaction.startY) > 3) {
       interaction.dragged = true;
@@ -937,7 +1026,7 @@ function onPointerMove(evt) {
   if (interaction.mode === 'resize') {
     const s = state.shapes.find(item => item.id === interaction.shapeId);
     if (!s) return;
-    const others = state.shapes.filter(item => item.id !== s.id);
+    const others = getVisibleShapes([s.id]);
     const { orig, handleId } = interaction;
     const isSquareTool = s.type === 'square' || s.type === 'circle';
     const isCorner = ['nw', 'ne', 'sw', 'se'].includes(handleId);
@@ -1028,6 +1117,7 @@ function onPointerUp() {
     if (m.w > 4 || m.h > 4) {
       const hitIds = state.shapes
         .filter(s => {
+          if (!isShapeEditable(s)) return false;
           const b = getShapeBounds(s);
           return b.x < m.x + m.w && b.right > m.x && b.y < m.y + m.h && b.bottom > m.y;
         })
@@ -1039,8 +1129,9 @@ function onPointerUp() {
     const s = state.shapes.find(item => item.id === interaction.shapeId);
     if (s) {
       if (!interaction.dragged) {
-        // Quick click-to-drop! Match last shape's size if available, else 120x120
-        const prev = state.shapes.length > 1 ? state.shapes[state.shapes.length - 2] : null;
+        // Quick click-to-drop! Match last visible shape's size if available, else 120x120
+        const visiblePrev = getVisibleShapes([s.id]);
+        const prev = visiblePrev.length > 0 ? visiblePrev[visiblePrev.length - 1] : null;
         const prevB = prev && prev.type !== 'line' && prev.type !== 'arrow' && prev.type !== 'text'
           ? getShapeBounds(prev)
           : null;
@@ -1184,6 +1275,8 @@ function renderSwatchList(container, colors, activeHex, onClick) {
 }
 
 function syncInspector() {
+  syncLayersUI();
+
   const src = getActiveStyleSource();
   const activeHex = getActiveTargetColor();
 
@@ -1254,15 +1347,18 @@ function syncGeometryInputs() {
   const inputs = [$('prop-x'), $('prop-y'), $('prop-w'), $('prop-h'), $('prop-label')];
 
   if (!single) {
+    const activeLayer = getActiveLayer();
+    const layerTag = activeLayer ? `${activeLayer.name}${activeLayer.opacity < 1 ? ` (${Math.round(activeLayer.opacity * 100)}%)` : ''}` : '';
     $('sel-type-badge').textContent = selected.length > 1 ? `${selected.length} selected` : 'None';
     inputs.forEach(inp => { inp.value = ''; inp.disabled = true; });
     $('status-selection').textContent = selected.length > 1
       ? `${selected.length} shapes selected`
-      : 'No selection — click & drag to draw, double-click any shape to label';
+      : `${layerTag} — click & drag to draw, double-click any shape to label`;
     return;
   }
 
   const b = getShapeBounds(single);
+  const sLayer = getLayerById(single.layerId);
   $('sel-type-badge').textContent = single.type;
   $('prop-x').value = Math.round(b.x);
   $('prop-y').value = Math.round(b.y);
@@ -1270,7 +1366,7 @@ function syncGeometryInputs() {
   $('prop-h').value = Math.round(b.h);
   $('prop-label').value = single.label || '';
   inputs.forEach(inp => { inp.disabled = false; });
-  $('status-selection').textContent = `${single.type} · ${Math.round(b.w)} × ${Math.round(b.h)} at (${Math.round(b.x)}, ${Math.round(b.y)})`;
+  $('status-selection').textContent = `${sLayer ? sLayer.name + ' · ' : ''}${single.type} · ${Math.round(b.w)} × ${Math.round(b.h)} at (${Math.round(b.x)}, ${Math.round(b.y)})`;
 }
 
 function syncCanvasSizeUI() {
@@ -1288,6 +1384,249 @@ function syncCanvasSizeUI() {
   $('grid-size').value = String(state.gridSize);
   $('btn-snap-grid').classList.toggle('active', state.snapGrid);
   $('btn-snap-smart').classList.toggle('active', state.snapSmart);
+}
+
+// ---------------- Layers Management ----------------
+
+const EYE_ON_SVG = '<svg viewBox="0 0 24 24" width="14" height="14"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>';
+const EYE_OFF_SVG = '<svg viewBox="0 0 24 24" width="14" height="14"><path d="M3 3l18 18M10.6 6.2A10 10 0 0112 6c6.5 0 10 6 10 6a16 16 0 01-3.2 3.8M6.6 6.6C3.7 8.4 2 12 2 12s3.5 6 10 6c1.5 0 2.9-.3 4.1-.8" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
+const OVERLAY_SVG = '<svg viewBox="0 0 24 24" width="14" height="14"><rect x="3" y="3" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"/><rect x="9" y="9" width="12" height="12" fill="currentColor" fill-opacity="0.35" stroke="currentColor" stroke-width="2"/></svg>';
+const LOCK_ON_SVG = '<svg viewBox="0 0 24 24" width="13" height="13"><rect x="5" y="11" width="14" height="10" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 11V7a4 4 0 018 0v4" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
+const LOCK_OFF_SVG = '<svg viewBox="0 0 24 24" width="13" height="13"><rect x="5" y="11" width="14" height="10" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 11V7a4 4 0 017.5-1.8" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
+
+function syncLayersUI() {
+  ensureLayers();
+  const listEl = $('layers-list');
+  listEl.innerHTML = '';
+
+  // Display top-to-bottom (top overlay layer at top of list)
+  for (let i = state.layers.length - 1; i >= 0; i--) {
+    const layer = state.layers[i];
+    const isActive = layer.id === state.activeLayerId;
+    const count = state.shapes.filter(s => s.layerId === layer.id).length;
+    const pct = Math.round(layer.opacity * 100);
+    const isOverlay = pct < 100;
+
+    const row = document.createElement('div');
+    row.className = 'layer-row' + (isActive ? ' active' : '') + (!layer.visible ? ' is-hidden' : '');
+    row.setAttribute('role', 'listitem');
+    row.addEventListener('click', () => {
+      state.activeLayerId = layer.id;
+      saveToStorage();
+      syncInspector();
+    });
+
+    // Hide / Show button
+    const eyeBtn = document.createElement('button');
+    eyeBtn.type = 'button';
+    eyeBtn.className = 'layer-icon-btn' + (!layer.visible ? ' is-off' : '');
+    eyeBtn.innerHTML = layer.visible ? EYE_ON_SVG : EYE_OFF_SVG;
+    eyeBtn.title = layer.visible ? 'Hide layer' : 'Show layer';
+    eyeBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      toggleLayerVisibility(layer.id);
+    });
+
+    // Quick Overlay / Solid toggle (40% <-> 100%)
+    const ovBtn = document.createElement('button');
+    ovBtn.type = 'button';
+    ovBtn.className = 'layer-icon-btn' + (isOverlay ? ' is-overlay' : '');
+    ovBtn.innerHTML = OVERLAY_SVG;
+    ovBtn.title = isOverlay ? `Overlay (${pct}%) — click for 100% solid` : 'Toggle translucent overlay (40%)';
+    ovBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      toggleLayerOverlay(layer.id);
+    });
+
+    // Lock / Unlock toggle
+    const lockBtn = document.createElement('button');
+    lockBtn.type = 'button';
+    lockBtn.className = 'layer-icon-btn' + (layer.locked ? ' is-locked' : '');
+    lockBtn.innerHTML = layer.locked ? LOCK_ON_SVG : LOCK_OFF_SVG;
+    lockBtn.title = layer.locked ? 'Unlock layer' : 'Lock layer (keep snapping while preventing edits)';
+    lockBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      toggleLayerLock(layer.id);
+    });
+
+    // Layer Name (double-click to rename)
+    const nameEl = document.createElement('span');
+    nameEl.className = 'layer-name';
+    nameEl.textContent = layer.name;
+    nameEl.title = `${layer.name} — double-click to rename`;
+    nameEl.addEventListener('dblclick', e => {
+      e.stopPropagation();
+      startLayerRename(row, nameEl, layer);
+    });
+
+    // Meta readout (opacity % if overlay, plus shape count)
+    const metaEl = document.createElement('span');
+    metaEl.className = 'layer-meta';
+    metaEl.textContent = isOverlay ? `${pct}% · ${count}` : `${count}`;
+
+    row.append(eyeBtn, ovBtn, lockBtn, nameEl, metaEl);
+    listEl.appendChild(row);
+  }
+
+  // Active layer opacity controls
+  const active = getActiveLayer();
+  const activePct = Math.round((active?.opacity ?? 1) * 100);
+  $('layer-opacity').value = String(activePct);
+  $('layer-opacity-val').textContent = `${activePct}%`;
+  document.querySelectorAll('[data-lo]').forEach(btn => {
+    btn.classList.toggle('active', Number(btn.dataset.lo) === activePct);
+  });
+
+  const idx = state.layers.findIndex(l => l.id === state.activeLayerId);
+  $('btn-layer-up').disabled = idx >= state.layers.length - 1;
+  $('btn-layer-down').disabled = idx <= 0;
+  $('btn-layer-delete').disabled = state.layers.length <= 1;
+  $('btn-move-to-layer').disabled = state.selectedIds.length === 0;
+}
+
+function startLayerRename(row, nameEl, layer) {
+  const inp = document.createElement('input');
+  inp.type = 'text';
+  inp.className = 'layer-rename-input';
+  inp.value = layer.name;
+  row.replaceChild(inp, nameEl);
+  inp.focus();
+  inp.select();
+
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    const next = inp.value.trim();
+    if (next && next !== layer.name) {
+      layer.name = next;
+      pushHistory();
+    }
+    syncInspector();
+  };
+  inp.addEventListener('blur', finish);
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === 'Escape') {
+      e.preventDefault();
+      if (e.key === 'Escape') inp.value = layer.name;
+      finish();
+    }
+  });
+}
+
+function addLayer(isOverlay = false) {
+  const id = nextLayerId++;
+  const prefix = isOverlay ? 'Overlay' : 'Layer';
+  const existingCount = state.layers.filter(l => l.name.startsWith(prefix)).length;
+  const name = isOverlay && existingCount === 0 ? 'Overlay' : `${prefix} ${existingCount + 1}`;
+  const layer = {
+    id,
+    name,
+    visible: true,
+    locked: false,
+    opacity: isOverlay ? 0.4 : 1,
+  };
+  state.layers.push(layer);
+  state.activeLayerId = id;
+  pushHistory();
+  syncInspector();
+  render();
+  showToast(`Added ${name}${isOverlay ? ' (40% overlay)' : ''}`);
+}
+
+function toggleLayerVisibility(layerId) {
+  const layer = getLayerById(layerId);
+  if (!layer) return;
+  layer.visible = !layer.visible;
+  if (!layer.visible) {
+    state.selectedIds = state.selectedIds.filter(id => {
+      const s = state.shapes.find(item => item.id === id);
+      return s && s.layerId !== layerId;
+    });
+  }
+  pushHistory();
+  syncInspector();
+  render();
+}
+
+function toggleLayerOverlay(layerId) {
+  const layer = getLayerById(layerId);
+  if (!layer) return;
+  layer.opacity = layer.opacity > 0.6 ? 0.4 : 1;
+  pushHistory();
+  syncInspector();
+  render();
+}
+
+function toggleLayerLock(layerId) {
+  const layer = getLayerById(layerId);
+  if (!layer) return;
+  layer.locked = !layer.locked;
+  if (layer.locked) {
+    state.selectedIds = state.selectedIds.filter(id => {
+      const s = state.shapes.find(item => item.id === id);
+      return s && s.layerId !== layerId;
+    });
+  }
+  pushHistory();
+  syncInspector();
+  render();
+}
+
+function setActiveLayerOpacity(pct, recordHistory = true) {
+  const layer = getActiveLayer();
+  if (!layer) return;
+  layer.opacity = Math.max(0.1, Math.min(1, pct / 100));
+  if (recordHistory) pushHistory();
+  else saveToStorage();
+  syncLayersUI();
+  render();
+}
+
+function moveActiveLayer(delta) {
+  const idx = state.layers.findIndex(l => l.id === state.activeLayerId);
+  const target = idx + delta;
+  if (idx < 0 || target < 0 || target >= state.layers.length) return;
+  const [moved] = state.layers.splice(idx, 1);
+  state.layers.splice(target, 0, moved);
+  pushHistory();
+  syncInspector();
+  render();
+}
+
+function deleteActiveLayer() {
+  if (state.layers.length <= 1) {
+    showToast('Cannot delete the only layer');
+    return;
+  }
+  const idx = state.layers.findIndex(l => l.id === state.activeLayerId);
+  if (idx < 0) return;
+  const [removed] = state.layers.splice(idx, 1);
+  state.shapes = state.shapes.filter(s => s.layerId !== removed.id);
+  state.selectedIds = state.selectedIds.filter(id => state.shapes.some(s => s.id === id));
+  const nextActive = state.layers[Math.min(idx, state.layers.length - 1)];
+  state.activeLayerId = nextActive.id;
+  pushHistory();
+  syncInspector();
+  render();
+  showToast(`Deleted "${removed.name}"`);
+}
+
+function moveSelectionToActiveLayer() {
+  const selected = getSelectedShapes();
+  if (selected.length === 0) return;
+  const target = getActiveLayer();
+  if (!target) return;
+  for (const s of selected) {
+    s.layerId = target.id;
+  }
+  if (!target.visible || target.locked) {
+    state.selectedIds = [];
+  }
+  pushHistory();
+  syncInspector();
+  render();
+  showToast(`Moved ${selected.length} shape(s) to "${target.name}"`);
 }
 
 // ---------------- Layout Actions ----------------
@@ -1410,8 +1749,14 @@ function renderCleanExportCanvas(scale = 2) {
     octx.fillStyle = state.canvas.bg;
     octx.fillRect(0, 0, state.canvas.w, state.canvas.h);
   }
-  for (const s of state.shapes) {
-    drawShape(octx, s);
+  for (const layer of state.layers) {
+    if (!layer.visible) continue;
+    octx.save();
+    octx.globalAlpha = layer.opacity;
+    for (const s of state.shapes) {
+      if (s.layerId === layer.id) drawShape(octx, s);
+    }
+    octx.restore();
   }
   return out;
 }
@@ -1457,44 +1802,50 @@ function downloadSvg() {
   if (bg !== 'transparent') {
     parts.push(`  <rect width="${w}" height="${h}" fill="${bg}" />`);
   }
-  for (const s of state.shapes) {
-    const fill = s.fillEnabled ? s.fillColor : 'none';
-    const stroke = s.strokeEnabled ? s.strokeColor : 'none';
-    const sw = s.strokeEnabled ? s.strokeWidth : 0;
-    const dash = s.strokeDash ? ` stroke-dasharray="${Math.max(4, sw * 2.5)} ${Math.max(3, sw * 2)}"` : '';
+  for (const layer of state.layers) {
+    if (!layer.visible) continue;
+    parts.push(`  <g data-layer="${escapeXml(layer.name)}" opacity="${layer.opacity}">`);
+    for (const s of state.shapes) {
+      if (s.layerId !== layer.id) continue;
+      const fill = s.fillEnabled ? s.fillColor : 'none';
+      const stroke = s.strokeEnabled ? s.strokeColor : 'none';
+      const sw = s.strokeEnabled ? s.strokeWidth : 0;
+      const dash = s.strokeDash ? ` stroke-dasharray="${Math.max(4, sw * 2.5)} ${Math.max(3, sw * 2)}"` : '';
 
-    if (s.type === 'rect' || s.type === 'square') {
-      parts.push(`  <rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="${s.cornerRadius || 0}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash} />`);
-    } else if (s.type === 'circle' || s.type === 'ellipse') {
-      parts.push(`  <ellipse cx="${s.x + s.w / 2}" cy="${s.y + s.h / 2}" rx="${s.w / 2}" ry="${s.h / 2}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash} />`);
-    } else if (s.type === 'triangle') {
-      const pts = `${s.x + s.w / 2},${s.y} ${s.x + s.w},${s.y + s.h} ${s.x},${s.y + s.h}`;
-      parts.push(`  <polygon points="${pts}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash} />`);
-    } else if (s.type === 'line' || s.type === 'arrow') {
-      const col = s.strokeEnabled ? s.strokeColor : s.fillColor;
-      const lw = Math.max(2, s.strokeWidth || 3);
-      parts.push(`  <line x1="${s.x}" y1="${s.y}" x2="${s.x2}" y2="${s.y2}" stroke="${col}" stroke-width="${lw}" stroke-linecap="round"${dash} />`);
-      if (s.type === 'arrow') {
-        const angle = Math.atan2(s.y2 - s.y, s.x2 - s.x);
-        const headLen = Math.max(10, lw * 4);
-        const p2x = (s.x2 - headLen * Math.cos(angle - Math.PI / 6)).toFixed(1);
-        const p2y = (s.y2 - headLen * Math.sin(angle - Math.PI / 6)).toFixed(1);
-        const p3x = (s.x2 - headLen * Math.cos(angle + Math.PI / 6)).toFixed(1);
-        const p3y = (s.y2 - headLen * Math.sin(angle + Math.PI / 6)).toFixed(1);
-        parts.push(`  <polygon points="${s.x2},${s.y2} ${p2x},${p2y} ${p3x},${p3y}" fill="${col}" />`);
+      if (s.type === 'rect' || s.type === 'square') {
+        parts.push(`    <rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="${s.cornerRadius || 0}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash} />`);
+      } else if (s.type === 'circle' || s.type === 'ellipse') {
+        parts.push(`    <ellipse cx="${s.x + s.w / 2}" cy="${s.y + s.h / 2}" rx="${s.w / 2}" ry="${s.h / 2}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash} />`);
+      } else if (s.type === 'triangle') {
+        const pts = `${s.x + s.w / 2},${s.y} ${s.x + s.w},${s.y + s.h} ${s.x},${s.y + s.h}`;
+        parts.push(`    <polygon points="${pts}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash} />`);
+      } else if (s.type === 'line' || s.type === 'arrow') {
+        const col = s.strokeEnabled ? s.strokeColor : s.fillColor;
+        const lw = Math.max(2, s.strokeWidth || 3);
+        parts.push(`    <line x1="${s.x}" y1="${s.y}" x2="${s.x2}" y2="${s.y2}" stroke="${col}" stroke-width="${lw}" stroke-linecap="round"${dash} />`);
+        if (s.type === 'arrow') {
+          const angle = Math.atan2(s.y2 - s.y, s.x2 - s.x);
+          const headLen = Math.max(10, lw * 4);
+          const p2x = (s.x2 - headLen * Math.cos(angle - Math.PI / 6)).toFixed(1);
+          const p2y = (s.y2 - headLen * Math.sin(angle - Math.PI / 6)).toFixed(1);
+          const p3x = (s.x2 - headLen * Math.cos(angle + Math.PI / 6)).toFixed(1);
+          const p3y = (s.y2 - headLen * Math.sin(angle + Math.PI / 6)).toFixed(1);
+          parts.push(`    <polygon points="${s.x2},${s.y2} ${p2x},${p2y} ${p3x},${p3y}" fill="${col}" />`);
+        }
+      } else if (s.type === 'text') {
+        const fontSize = Math.max(12, Math.round(s.h * 0.65));
+        const col = s.strokeEnabled ? s.strokeColor : s.fillColor;
+        parts.push(`    <text x="${s.x}" y="${s.y + s.h / 2}" fill="${col}" font-family="sans-serif" font-weight="700" font-size="${fontSize}" dominant-baseline="middle">${escapeXml(s.label || 'Label')}</text>`);
       }
-    } else if (s.type === 'text') {
-      const fontSize = Math.max(12, Math.round(s.h * 0.65));
-      const col = s.strokeEnabled ? s.strokeColor : s.fillColor;
-      parts.push(`  <text x="${s.x}" y="${s.y + s.h / 2}" fill="${col}" font-family="sans-serif" font-weight="700" font-size="${fontSize}" dominant-baseline="middle">${escapeXml(s.label || 'Label')}</text>`);
-    }
 
-    if (s.label && s.type !== 'text') {
-      const b = getShapeBounds(s);
-      const ink = s.fillEnabled ? getContrastingInk(s.fillColor) : (bg === '#1F2428' ? '#FFFFFF' : '#1A1A18');
-      const cy = s.type === 'triangle' ? b.y + b.h * 0.66 : b.cy;
-      parts.push(`  <text x="${b.cx}" y="${cy}" fill="${ink}" font-family="sans-serif" font-weight="600" font-size="14" text-anchor="middle" dominant-baseline="middle">${escapeXml(s.label)}</text>`);
+      if (s.label && s.type !== 'text') {
+        const b = getShapeBounds(s);
+        const ink = s.fillEnabled ? getContrastingInk(s.fillColor) : (bg === '#1F2428' ? '#FFFFFF' : '#1A1A18');
+        const cy = s.type === 'triangle' ? b.y + b.h * 0.66 : b.cy;
+        parts.push(`    <text x="${b.cx}" y="${cy}" fill="${ink}" font-family="sans-serif" font-weight="600" font-size="14" text-anchor="middle" dominant-baseline="middle">${escapeXml(s.label)}</text>`);
+      }
     }
+    parts.push('  </g>');
   }
   parts.push('</svg>');
 
@@ -1612,6 +1963,21 @@ function bindEvents() {
     render();
     showToast('Canvas cleared');
   });
+
+  // Layers controls
+  $('btn-add-layer').addEventListener('click', () => addLayer(false));
+  $('btn-add-overlay').addEventListener('click', () => addLayer(true));
+  $('layer-opacity').addEventListener('input', e => {
+    setActiveLayerOpacity(Number(e.target.value), false);
+  });
+  $('layer-opacity').addEventListener('change', () => pushHistory());
+  document.querySelectorAll('[data-lo]').forEach(btn => {
+    btn.addEventListener('click', () => setActiveLayerOpacity(Number(btn.dataset.lo), true));
+  });
+  $('btn-layer-up').addEventListener('click', () => moveActiveLayer(1));
+  $('btn-layer-down').addEventListener('click', () => moveActiveLayer(-1));
+  $('btn-move-to-layer').addEventListener('click', moveSelectionToActiveLayer);
+  $('btn-layer-delete').addEventListener('click', deleteActiveLayer);
 
   // Quick Style Mode pills
   $('btn-style-filled').addEventListener('click', () => {
@@ -1763,7 +2129,7 @@ function bindEvents() {
     }
     if (mod && key === 'a') {
       e.preventDefault();
-      state.selectedIds = state.shapes.map(s => s.id);
+      state.selectedIds = state.shapes.filter(isShapeEditable).map(s => s.id);
       syncInspector();
       render();
       return;
@@ -1777,10 +2143,15 @@ function bindEvents() {
     }
     if (mod && key === 'v') {
       if (state.clipboard.length > 0) {
+        const activeLayer = getActiveLayer();
+        if (!activeLayer || !activeLayer.visible || activeLayer.locked) {
+          showToast(`"${activeLayer?.name || 'Layer'}" is hidden or locked`);
+          return;
+        }
         const offset = state.gridSize;
         const pastedIds = [];
         for (const s of state.clipboard) {
-          const copy = { ...s, id: nextId++, x: s.x + offset, y: s.y + offset };
+          const copy = { ...s, id: nextId++, layerId: activeLayer.id, x: s.x + offset, y: s.y + offset };
           if (copy.type === 'line' || copy.type === 'arrow') {
             copy.x2 += offset;
             copy.y2 += offset;

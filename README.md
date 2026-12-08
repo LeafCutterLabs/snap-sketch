@@ -7,6 +7,7 @@ Zero build steps, zero dependencies, zero gradients.
 ## Features
 
 - **Custom Canvas Sizes** — Presets (`1200×800`, `1280×720`, `1080×1080`, `800×1000`, `1600×900`, `390×844`) plus custom `W × H` dimensions and flat canvas backgrounds (white, warm paper, dark slate, transparent).
+- **Layers (Hide, Overlay & Lock)** — Add solid layers (`+ Layer`) or translucent overlay layers (`+ Overlay`), hide/show any layer with one click, toggle overlay translucency (`40%` ↔ `100%`) or fine-tune opacity (`10–100%`), lock guide layers while still snapping to them, reorder layers (`↑ Up` / `↓ Down`), double-click to rename, and move selected shapes between layers (`Send Sel`). Hidden layers are automatically excluded from PNG/SVG exports.
 - **Simple Flat Shapes** — Square (`S`), Rectangle (`R`), Circle (`C`), Oval (`O`), Triangle (`T`), Line (`L`), Arrow (`A`), and Text Label (`X`). Double-click any shape to add an inline label.
 - **Smart Snapping & Size Matching** —
   - Toggleable grid & snap-to-grid (`10–40px`).

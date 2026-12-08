@@ -155,6 +155,40 @@
 
       <!-- Right Inspector -->
       <aside class="inspector">
+        <!-- Layers (Hide / Overlay / Lock / Reorder) -->
+        <section class="panel-section" id="layers-section">
+          <div class="section-header">
+            <h2 class="section-title">Layers</h2>
+            <div class="quick-style-pills">
+              <button id="btn-add-layer" class="pill-btn" title="Add a solid layer">+ Layer</button>
+              <button id="btn-add-overlay" class="pill-btn" title="Add a translucent overlay layer on top">+ Overlay</button>
+            </div>
+          </div>
+
+          <div id="layers-list" class="layers-list" role="list"></div>
+
+          <div class="layer-controls">
+            <div class="sub-label-row">
+              <span class="sub-label">Active Layer Opacity</span>
+              <span id="layer-opacity-val" class="mono-val">100%</span>
+            </div>
+            <div class="stroke-row">
+              <input id="layer-opacity" type="range" min="10" max="100" step="5" value="100" />
+              <div class="width-presets">
+                <button class="num-pill" data-lo="25" title="25% faint overlay">25</button>
+                <button class="num-pill" data-lo="50" title="50% overlay">50</button>
+                <button class="num-pill active" data-lo="100" title="100% solid">100</button>
+              </div>
+            </div>
+            <div class="layer-actions-row">
+              <button id="btn-layer-up" class="act-btn" title="Move active layer up">↑ Up</button>
+              <button id="btn-layer-down" class="act-btn" title="Move active layer down">↓ Down</button>
+              <button id="btn-move-to-layer" class="act-btn" title="Move selected shapes to active layer">Send Sel</button>
+              <button id="btn-layer-delete" class="act-btn danger" title="Delete active layer">Delete</button>
+            </div>
+          </div>
+        </section>
+
         <!-- Color Target & Style Mode -->
         <section class="panel-section">
           <div class="section-header">
