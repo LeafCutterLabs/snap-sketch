@@ -73,6 +73,7 @@ const state = {
 
 let nextId = 1;
 let nextLayerId = 2;
+let nextGroupId = 1;
 let interaction = null; // { mode: 'draw'|'move'|'resize'|'marquee'|'endpoint', ... }
 let toastTimer = null;
 
@@ -124,9 +125,67 @@ function ensureLayers() {
     state.activeLayerId = state.layers[state.layers.length - 1].id;
   }
   const fallbackId = state.layers[0].id;
+  let maxGId = 0;
   for (const s of state.shapes) {
     if (!getLayerById(s.layerId)) s.layerId = fallbackId;
+    if (typeof s.groupId === 'number' && s.groupId > maxGId) maxGId = s.groupId;
   }
+  if (nextGroupId <= maxGId) nextGroupId = maxGId + 1;
+  cleanupGroups();
+}
+
+function cleanupGroups() {
+  const counts = new Map();
+  for (const s of state.shapes) {
+    if (s.groupId) counts.set(s.groupId, (counts.get(s.groupId) || 0) + 1);
+  }
+  for (const s of state.shapes) {
+    if (s.groupId && (counts.get(s.groupId) || 0) < 2) {
+      delete s.groupId;
+    }
+  }
+}
+
+function getGroupMembers(groupId) {
+  if (!groupId) return [];
+  return state.shapes.filter(s => s.groupId === groupId);
+}
+
+function expandIdsWithGroups(ids) {
+  const out = new Set();
+  for (const id of ids) {
+    const s = state.shapes.find(item => item.id === id);
+    if (!s || !isShapeEditable(s)) continue;
+    if (s.groupId) {
+      for (const m of getGroupMembers(s.groupId)) {
+        if (isShapeEditable(m)) out.add(m.id);
+      }
+    } else {
+      out.add(s.id);
+    }
+  }
+  return Array.from(out);
+}
+
+function getSelectedSingleGroupId() {
+  const selected = getSelectedShapes();
+  if (selected.length < 2) return null;
+  const gid = selected[0].groupId;
+  if (!gid) return null;
+  if (!selected.every(s => s.groupId === gid)) return null;
+  const allMembers = getGroupMembers(gid);
+  return allMembers.length === selected.length ? gid : null;
+}
+
+function getShapesGroupBounds(list) {
+  const bs = list.map(getShapeBounds);
+  const x = Math.min(...bs.map(b => b.x));
+  const y = Math.min(...bs.map(b => b.y));
+  const right = Math.max(...bs.map(b => b.right));
+  const bottom = Math.max(...bs.map(b => b.bottom));
+  const w = right - x;
+  const h = bottom - y;
+  return { x, y, w, h, right, bottom, cx: x + w / 2, cy: y + h / 2 };
 }
 
 function isShapeVisible(s) {
@@ -165,6 +224,7 @@ function saveToStorage() {
       layers: state.layers,
       activeLayerId: state.activeLayerId,
       nextLayerId,
+      nextGroupId,
       shapes: state.shapes,
       nextId,
     };
@@ -197,6 +257,7 @@ function loadFromStorage() {
     if (Array.isArray(data.layers)) state.layers = data.layers;
     if (typeof data.activeLayerId === 'number') state.activeLayerId = data.activeLayerId;
     if (typeof data.nextLayerId === 'number') nextLayerId = data.nextLayerId;
+    if (typeof data.nextGroupId === 'number') nextGroupId = data.nextGroupId;
     if (Array.isArray(data.shapes)) state.shapes = data.shapes;
     if (typeof data.nextId === 'number') nextId = data.nextId;
     else nextId = state.shapes.reduce((m, s) => Math.max(m, s.id), 0) + 1;
@@ -519,7 +580,11 @@ function drawSelectionOverlay(c) {
   c.strokeStyle = '#1F5EFF';
   c.lineWidth = 1.5 * inv;
 
+  const singleGroupId = getSelectedSingleGroupId();
+
   for (const s of selected) {
+    c.strokeStyle = singleGroupId ? 'rgba(31, 94, 255, 0.45)' : '#1F5EFF';
+    c.lineWidth = (singleGroupId ? 1 : 1.5) * inv;
     if (s.type === 'line' || s.type === 'arrow') {
       c.setLineDash([4 * inv, 4 * inv]);
       c.beginPath();
@@ -539,6 +604,59 @@ function drawSelectionOverlay(c) {
       c.strokeRect(s.x, s.y, s.w, s.h);
       c.restore();
     }
+  }
+
+  // Draw crisp outer group frame + group rotate handle when a single group is selected
+  if (singleGroupId) {
+    const gb = getShapesGroupBounds(selected);
+    const stem = 24 * inv;
+    const rx = gb.cx;
+    const ry = gb.y - stem;
+
+    c.strokeStyle = '#1F5EFF';
+    c.lineWidth = 1.5 * inv;
+    c.setLineDash([5 * inv, 4 * inv]);
+    c.strokeRect(gb.x, gb.y, gb.w, gb.h);
+    c.setLineDash([]);
+
+    // Stem to group rotate handle
+    c.beginPath();
+    c.moveTo(gb.cx, gb.y);
+    c.lineTo(rx, ry);
+    c.stroke();
+
+    if (interaction?.mode === 'rotate-group') {
+      c.save();
+      c.strokeStyle = '#009E73';
+      c.lineWidth = 1 * inv;
+      c.setLineDash([4 * inv, 3 * inv]);
+      c.beginPath();
+      c.moveTo(gb.cx, gb.cy);
+      c.lineTo(rx, ry);
+      c.stroke();
+      c.setLineDash([]);
+      c.beginPath();
+      c.moveTo(gb.cx - 5 * inv, gb.cy);
+      c.lineTo(gb.cx + 5 * inv, gb.cy);
+      c.moveTo(gb.cx, gb.cy - 5 * inv);
+      c.lineTo(gb.cx, gb.cy + 5 * inv);
+      c.stroke();
+      c.restore();
+    }
+
+    // Group rotate handle circle
+    const r = 5.5 * inv;
+    c.fillStyle = '#FFFFFF';
+    c.strokeStyle = '#1F5EFF';
+    c.lineWidth = 1.75 * inv;
+    c.beginPath();
+    c.arc(rx, ry, r, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.fillStyle = '#1F5EFF';
+    c.beginPath();
+    c.arc(rx, ry, 2 * inv, 0, Math.PI * 2);
+    c.fill();
   }
 
   // Draw handles when single shape selected
@@ -926,13 +1044,23 @@ function findTopShapeAt(px, py) {
 }
 
 function hitTestHandle(px, py) {
-  if (state.selectedIds.length !== 1) return null;
-  const s = getPrimarySelected();
-  if (!s) return null;
   const tol = (HANDLE_SIZE + 4) / state.zoom;
-  for (const h of getResizeHandles(s)) {
-    if (Math.abs(px - h.x) <= tol && Math.abs(py - h.y) <= tol) {
-      return h;
+  if (state.selectedIds.length === 1) {
+    const s = getPrimarySelected();
+    if (!s) return null;
+    for (const h of getResizeHandles(s)) {
+      if (Math.abs(px - h.x) <= tol && Math.abs(py - h.y) <= tol) {
+        return h;
+      }
+    }
+    return null;
+  }
+  if (getSelectedSingleGroupId() !== null) {
+    const gb = getShapesGroupBounds(getSelectedShapes());
+    const rx = gb.cx;
+    const ry = gb.y - 24 / state.zoom;
+    if (Math.abs(px - rx) <= tol && Math.abs(py - ry) <= tol) {
+      return { id: 'rot-group', x: rx, y: ry, cursor: 'grab' };
     }
   }
   return null;
@@ -996,6 +1124,23 @@ function onPointerDown(evt) {
   if (state.tool === 'select') {
     const handle = hitTestHandle(pt.x, pt.y);
     if (handle) {
+      if (handle.id === 'rot-group') {
+        const selected = getSelectedShapes();
+        const gb = getShapesGroupBounds(selected);
+        const origShapes = new Map();
+        for (const s of selected) {
+          origShapes.set(s.id, { x: s.x, y: s.y, x2: s.x2, y2: s.y2, rotation: s.rotation || 0 });
+        }
+        interaction = {
+          mode: 'rotate-group',
+          cx: gb.cx,
+          cy: gb.cy,
+          startMouseAngle: (Math.atan2(pt.y - gb.cy, pt.x - gb.cx) * 180) / Math.PI,
+          origShapes,
+        };
+        canvas.style.cursor = 'grabbing';
+        return;
+      }
       const target = getPrimarySelected();
       if (handle.id === 'rot') {
         interaction = {
@@ -1027,14 +1172,19 @@ function onPointerDown(evt) {
 
     const hit = findTopShapeAt(pt.x, pt.y);
     if (hit) {
+      const hitUnitIds = hit.groupId
+        ? getGroupMembers(hit.groupId).filter(isShapeEditable).map(s => s.id)
+        : [hit.id];
+
       if (evt.shiftKey) {
-        if (state.selectedIds.includes(hit.id)) {
-          state.selectedIds = state.selectedIds.filter(id => id !== hit.id);
+        const allAlreadySelected = hitUnitIds.every(id => state.selectedIds.includes(id));
+        if (allAlreadySelected) {
+          state.selectedIds = state.selectedIds.filter(id => !hitUnitIds.includes(id));
         } else {
-          state.selectedIds = [...state.selectedIds, hit.id];
+          state.selectedIds = Array.from(new Set([...state.selectedIds, ...hitUnitIds]));
         }
-      } else if (!state.selectedIds.includes(hit.id)) {
-        state.selectedIds = [hit.id];
+      } else if (!hitUnitIds.every(id => state.selectedIds.includes(id))) {
+        state.selectedIds = hitUnitIds;
       }
 
       const selected = getSelectedShapes();
@@ -1198,6 +1348,38 @@ function onPointerMove(evt) {
     state.guides = snapped.guides;
     state.sizeMatches = [];
     $('status-snap-info').textContent = snapped.label;
+    syncGeometryInputs();
+    render();
+    return;
+  }
+
+  if (interaction.mode === 'rotate-group') {
+    const currMouseAngle = (Math.atan2(pt.y - interaction.cy, pt.x - interaction.cx) * 180) / Math.PI;
+    const rawDelta = currMouseAngle - interaction.startMouseAngle;
+    const step = state.cad.angleSnap;
+    const res = snapAngle(rawDelta, step, evt.altKey);
+    const selected = getSelectedShapes();
+    for (const s of selected) {
+      const orig = interaction.origShapes.get(s.id);
+      if (!orig) continue;
+      s.x = orig.x;
+      s.y = orig.y;
+      s.x2 = orig.x2;
+      s.y2 = orig.y2;
+      s.rotation = orig.rotation;
+    }
+    rotateShapesRigid(selected, interaction.cx, interaction.cy, res.angle);
+    state.guides = [];
+    state.sizeMatches = [];
+    state.liveBadge = {
+      x: pt.x + 14,
+      y: pt.y - 22,
+      text: `Group ${formatAngle(res.angle)}`,
+      matched: res.snapped,
+    };
+    $('status-snap-info').textContent = res.snapped
+      ? `Group rotated ${formatAngle(res.angle)} (${step}° step)`
+      : `Group rotated ${formatAngle(res.angle)}`;
     syncGeometryInputs();
     render();
     return;
@@ -1525,7 +1707,7 @@ function onPointerUp() {
           return b.x < m.x + m.w && b.right > m.x && b.y < m.y + m.h && b.bottom > m.y;
         })
         .map(s => s.id);
-      state.selectedIds = hitIds;
+      state.selectedIds = expandIdsWithGroups(hitIds);
     }
     state.marquee = null;
   } else if (interaction.mode === 'draw') {
@@ -1554,7 +1736,7 @@ function onPointerUp() {
     }
   } else if (interaction.mode === 'move') {
     if (interaction.moved) pushHistory();
-  } else if (interaction.mode === 'resize' || interaction.mode === 'endpoint' || interaction.mode === 'rotate') {
+  } else if (interaction.mode === 'resize' || interaction.mode === 'endpoint' || interaction.mode === 'rotate' || interaction.mode === 'rotate-group') {
     pushHistory();
   }
 
@@ -1774,11 +1956,37 @@ function applyAngleToSelected(deg) {
   render();
 }
 
+function rotateShapesRigid(shapesList, cx, cy, deltaDeg) {
+  if (!deltaDeg) return;
+  for (const s of shapesList) {
+    if (s.type === 'line' || s.type === 'arrow') {
+      const p1 = rotatePoint(s.x, s.y, cx, cy, deltaDeg);
+      const p2 = rotatePoint(s.x2, s.y2, cx, cy, deltaDeg);
+      s.x = Math.round(p1.x);
+      s.y = Math.round(p1.y);
+      s.x2 = Math.round(p2.x);
+      s.y2 = Math.round(p2.y);
+    } else {
+      const scx = s.x + s.w / 2;
+      const scy = s.y + s.h / 2;
+      const nc = rotatePoint(scx, scy, cx, cy, deltaDeg);
+      s.x = Math.round(nc.x - s.w / 2);
+      s.y = Math.round(nc.y - s.h / 2);
+      s.rotation = normalizeAngle((s.rotation || 0) + deltaDeg);
+    }
+  }
+}
+
 function stepSelectedAngle(deltaDeg) {
   const selected = getSelectedShapes();
   if (selected.length === 0) return;
-  for (const s of selected) {
-    setShapeAngle(s, getShapeAngle(s) + deltaDeg);
+  if (getSelectedSingleGroupId() !== null) {
+    const gb = getShapesGroupBounds(selected);
+    rotateShapesRigid(selected, gb.cx, gb.cy, deltaDeg);
+  } else {
+    for (const s of selected) {
+      setShapeAngle(s, getShapeAngle(s) + deltaDeg);
+    }
   }
   pushHistory();
   syncGeometryInputs();
@@ -1788,23 +1996,39 @@ function stepSelectedAngle(deltaDeg) {
 function syncGeometryInputs() {
   const selected = getSelectedShapes();
   const single = selected.length === 1 ? selected[0] : null;
+  const singleGroupId = getSelectedSingleGroupId();
+  const hasGrouped = selected.some(s => !!s.groupId);
   const inputs = [$('prop-x'), $('prop-y'), $('prop-w'), $('prop-h'), $('prop-label')];
   const rotInputs = [$('prop-rot'), $('btn-rot-ccw'), $('btn-rot-cw'), ...document.querySelectorAll('[data-angle]')];
   const { unit, pxPerMm } = state.cad;
 
+  $('btn-group').disabled = selected.length < 2 || singleGroupId !== null;
+  $('btn-ungroup').disabled = !hasGrouped;
+
+  const badgeEl = $('sel-type-badge');
+  badgeEl.classList.toggle('is-group', singleGroupId !== null);
+
   if (!single) {
     const activeLayer = getActiveLayer();
     const layerTag = activeLayer ? `${activeLayer.name}${activeLayer.opacity < 1 ? ` (${Math.round(activeLayer.opacity * 100)}%)` : ''}` : '';
-    $('sel-type-badge').textContent = selected.length > 1 ? `${selected.length} selected` : 'None';
+    badgeEl.textContent = singleGroupId !== null
+      ? `Group (${selected.length})`
+      : (selected.length > 1 ? `${selected.length} selected` : 'None');
     inputs.forEach(inp => { inp.value = ''; inp.disabled = true; });
     const hasAny = selected.length > 0;
     $('prop-rot').value = '';
     rotInputs.forEach(el => { el.disabled = !hasAny; });
     document.querySelectorAll('[data-angle]').forEach(btn => btn.classList.remove('active'));
-    $('prop-dual-readout').textContent = `Scale: ${pxPerMm} px = 1 mm · Type 20mm or 400px`;
-    $('status-selection').textContent = selected.length > 1
-      ? `${selected.length} shapes selected`
-      : `${layerTag} — click & drag to draw, double-click any shape to label`;
+    if (singleGroupId !== null) {
+      const gb = getShapesGroupBounds(selected);
+      $('prop-dual-readout').textContent = `Group · ${formatDualDims(gb.w, gb.h, unit, pxPerMm)}`;
+      $('status-selection').textContent = `Group (${selected.length} shapes) · ${formatDualDims(gb.w, gb.h, unit, pxPerMm)}`;
+    } else {
+      $('prop-dual-readout').textContent = `Scale: ${pxPerMm} px = 1 mm · Type 20mm or 400px`;
+      $('status-selection').textContent = selected.length > 1
+        ? `${selected.length} shapes selected`
+        : `${layerTag} — click & drag to draw, double-click any shape to label`;
+    }
     return;
   }
 
@@ -2222,24 +2446,102 @@ function setTool(tool) {
   canvas.style.cursor = tool === 'select' ? 'default' : 'crosshair';
 }
 
+function groupSelected() {
+  const selected = getSelectedShapes();
+  if (selected.length < 2) {
+    showToast('Select 2+ shapes (Shift+click or drag box) to group');
+    return;
+  }
+  if (getSelectedSingleGroupId() !== null) {
+    showToast('Already grouped');
+    return;
+  }
+  const gid = nextGroupId++;
+  const targetLayerId = selected[0].layerId;
+  for (const s of selected) {
+    s.groupId = gid;
+    s.layerId = targetLayerId;
+  }
+  pushHistory();
+  syncInspector();
+  render();
+  showToast(`Grouped ${selected.length} shapes`);
+}
+
+function ungroupSelected() {
+  const selected = getSelectedShapes();
+  const gids = new Set(selected.map(s => s.groupId).filter(Boolean));
+  if (gids.size === 0) {
+    showToast('No grouped shapes selected');
+    return;
+  }
+  let count = 0;
+  for (const s of state.shapes) {
+    if (s.groupId && gids.has(s.groupId)) {
+      delete s.groupId;
+      count++;
+    }
+  }
+  pushHistory();
+  syncInspector();
+  render();
+  showToast(`Ungrouped ${count} shapes`);
+}
+
+function cloneWithRemappedGroups(shapesList, offset, overrideLayerId = null) {
+  const groupMap = new Map();
+  const clones = [];
+  for (const s of shapesList) {
+    let nextGid = undefined;
+    if (s.groupId) {
+      if (!groupMap.has(s.groupId)) groupMap.set(s.groupId, nextGroupId++);
+      nextGid = groupMap.get(s.groupId);
+    }
+    const copy = {
+      ...s,
+      id: nextId++,
+      x: s.x + offset,
+      y: s.y + offset,
+    };
+    if (overrideLayerId !== null) copy.layerId = overrideLayerId;
+    if (nextGid !== undefined) copy.groupId = nextGid;
+    else delete copy.groupId;
+    if (copy.type === 'line' || copy.type === 'arrow') {
+      copy.x2 += offset;
+      copy.y2 += offset;
+    }
+    clones.push(copy);
+  }
+  return clones;
+}
+
 function alignSelected(mode) {
   const selected = getSelectedShapes();
   if (selected.length === 0) return;
 
-  let ref;
-  if (selected.length === 1) {
-    ref = { x: 0, y: 0, w: state.canvas.w, h: state.canvas.h, right: state.canvas.w, bottom: state.canvas.h, cx: state.canvas.w / 2, cy: state.canvas.h / 2 };
-  } else {
-    const bs = selected.map(getShapeBounds);
-    const x = Math.min(...bs.map(b => b.x));
-    const y = Math.min(...bs.map(b => b.y));
-    const right = Math.max(...bs.map(b => b.right));
-    const bottom = Math.max(...bs.map(b => b.bottom));
-    ref = { x, y, w: right - x, h: bottom - y, right, bottom, cx: (x + right) / 2, cy: (y + bottom) / 2 };
+  // Partition into rigid units (each group moves together; each ungrouped shape is its own unit)
+  const units = [];
+  const groupedSeen = new Set();
+  for (const s of selected) {
+    if (s.groupId) {
+      if (groupedSeen.has(s.groupId)) continue;
+      groupedSeen.add(s.groupId);
+      const members = selected.filter(item => item.groupId === s.groupId);
+      units.push({ members, bounds: getShapesGroupBounds(members) });
+    } else {
+      units.push({ members: [s], bounds: getShapeBounds(s) });
+    }
   }
 
-  for (const s of selected) {
-    const b = getShapeBounds(s);
+  let ref;
+  if (units.length === 1) {
+    ref = { x: 0, y: 0, w: state.canvas.w, h: state.canvas.h, right: state.canvas.w, bottom: state.canvas.h, cx: state.canvas.w / 2, cy: state.canvas.h / 2 };
+  } else {
+    ref = getShapesGroupBounds(selected);
+  }
+
+  for (const u of units) {
+    const b = u.bounds;
     let dx = 0;
     let dy = 0;
     if (mode === 'left') dx = ref.x - b.x;
@@ -2249,11 +2551,13 @@ function alignSelected(mode) {
     else if (mode === 'center-y') dy = ref.cy - b.cy;
     else if (mode === 'bottom') dy = ref.bottom - b.bottom;
 
-    s.x = Math.round(s.x + dx);
-    s.y = Math.round(s.y + dy);
-    if (s.type === 'line' || s.type === 'arrow') {
-      s.x2 = Math.round(s.x2 + dx);
-      s.y2 = Math.round(s.y2 + dy);
+    for (const s of u.members) {
+      s.x = Math.round(s.x + dx);
+      s.y = Math.round(s.y + dy);
+      if (s.type === 'line' || s.type === 'arrow') {
+        s.x2 = Math.round(s.x2 + dx);
+        s.y2 = Math.round(s.y2 + dy);
+      }
     }
   }
   pushHistory();
@@ -2283,18 +2587,9 @@ function matchSelectedSizes() {
 function duplicateSelected() {
   const selected = getSelectedShapes();
   if (selected.length === 0) return;
-  const offset = state.gridSize;
-  const newIds = [];
-  for (const s of selected) {
-    const copy = { ...s, id: nextId++, x: s.x + offset, y: s.y + offset };
-    if (copy.type === 'line' || copy.type === 'arrow') {
-      copy.x2 += offset;
-      copy.y2 += offset;
-    }
-    state.shapes.push(copy);
-    newIds.push(copy.id);
-  }
-  state.selectedIds = newIds;
+  const clones = cloneWithRemappedGroups(selected, state.gridSize);
+  for (const copy of clones) state.shapes.push(copy);
+  state.selectedIds = clones.map(c => c.id);
   pushHistory();
   syncInspector();
   render();
@@ -2304,6 +2599,7 @@ function deleteSelected() {
   if (state.selectedIds.length === 0) return;
   state.shapes = state.shapes.filter(s => !state.selectedIds.includes(s.id));
   state.selectedIds = [];
+  cleanupGroups();
   pushHistory();
   syncInspector();
   render();
@@ -2866,6 +3162,8 @@ function bindEvents() {
   document.querySelectorAll('[data-align]').forEach(btn => {
     btn.addEventListener('click', () => alignSelected(btn.dataset.align));
   });
+  $('btn-group').addEventListener('click', groupSelected);
+  $('btn-ungroup').addEventListener('click', ungroupSelected);
   $('btn-match-size').addEventListener('click', matchSelectedSizes);
   $('btn-duplicate').addEventListener('click', duplicateSelected);
   $('btn-bring-front').addEventListener('click', () => reorderSelected(true));
@@ -2896,6 +3194,12 @@ function bindEvents() {
       duplicateSelected();
       return;
     }
+    if (mod && key === 'g') {
+      e.preventDefault();
+      if (e.shiftKey) ungroupSelected();
+      else groupSelected();
+      return;
+    }
     if (mod && key === 'a') {
       e.preventDefault();
       state.selectedIds = state.shapes.filter(isShapeEditable).map(s => s.id);
@@ -2917,18 +3221,9 @@ function bindEvents() {
           showToast(`"${activeLayer?.name || 'Layer'}" is hidden or locked`);
           return;
         }
-        const offset = state.gridSize;
-        const pastedIds = [];
-        for (const s of state.clipboard) {
-          const copy = { ...s, id: nextId++, layerId: activeLayer.id, x: s.x + offset, y: s.y + offset };
-          if (copy.type === 'line' || copy.type === 'arrow') {
-            copy.x2 += offset;
-            copy.y2 += offset;
-          }
-          state.shapes.push(copy);
-          pastedIds.push(copy.id);
-        }
-        state.selectedIds = pastedIds;
+        const clones = cloneWithRemappedGroups(state.clipboard, state.gridSize, activeLayer.id);
+        for (const copy of clones) state.shapes.push(copy);
+        state.selectedIds = clones.map(c => c.id);
         pushHistory();
         syncInspector();
         render();

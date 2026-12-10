@@ -1108,6 +1108,17 @@ button {
   border-color: var(--danger);
 }
 
+.act-btn.span-full {
+  grid-column: 1 / -1;
+}
+
+.type-badge.is-group {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 700;
+}
+
 /* Toast */
 .toast {
   position: fixed;
