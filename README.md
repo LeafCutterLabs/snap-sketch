@@ -7,6 +7,7 @@ Zero build steps, zero dependencies, zero gradients.
 ## Features
 
 - **Custom Canvas Sizes** — Presets (`1200×800`, `1280×720`, `1080×1080`, `800×1000`, `1600×900`, `390×844`) plus custom `W × H` dimensions and flat canvas backgrounds (white, warm paper, dark slate, transparent).
+- **CAD Scale, Units & Exact Dimensions** — Set your drawing scale (default `20 px = 1 mm`, or any custom `px = 1 mm` factor + quick presets) and switch live between `mm`, `cm`, `in`, and `px`. Drop exact-dimension shapes from the **Place Exact** bar (e.g., `20mm × 10mm` or `400px × 200px`), or type mixed units (and simple math like `20mm + 5mm`) directly into `X` / `Y` / `W` / `H`. Toggle **CAD Dims** (`D`) to show crisp flat dimension callouts (`Ø` for circles, width/height ticks, length for lines) and a bottom-right scale bar on both canvas and PNG/SVG exports.
 - **Layers (Hide, Overlay & Lock)** — Add solid layers (`+ Layer`) or translucent overlay layers (`+ Overlay`), hide/show any layer with one click, toggle overlay translucency (`40%` ↔ `100%`) or fine-tune opacity (`10–100%`), lock guide layers while still snapping to them, reorder layers (`↑ Up` / `↓ Down`), double-click to rename, and move selected shapes between layers (`Send Sel`). Hidden layers are automatically excluded from PNG/SVG exports.
 - **Simple Flat Shapes** — Square (`S`), Rectangle (`R`), Circle (`C`), Oval (`O`), Triangle (`T`), Line (`L`), Arrow (`A`), and Text Label (`X`). Double-click any shape to add an inline label.
 - **Smart Snapping & Size Matching** —

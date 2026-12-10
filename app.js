@@ -12,6 +12,14 @@ import {
   snapMoveRect,
   snapDimensionAndEdge,
 } from './snap.js';
+import {
+  VALID_UNITS,
+  formatLength,
+  formatDims,
+  formatDualDims,
+  parseLength,
+  pickScaleBarLength,
+} from './units.js';
 
 const STORAGE_KEY = 'snapsketch_state_v1';
 const HANDLE_SIZE = 8;
@@ -23,6 +31,11 @@ const state = {
   gridSize: 20,
   snapGrid: true,
   snapSmart: true,
+  cad: {
+    unit: 'mm',
+    pxPerMm: 20,
+    showDims: true,
+  },
   tool: 'select',
   colorTarget: 'fill', // 'fill' | 'stroke'
   schemeMode: 'complementary',
@@ -141,6 +154,7 @@ function saveToStorage() {
       gridSize: state.gridSize,
       snapGrid: state.snapGrid,
       snapSmart: state.snapSmart,
+      cad: state.cad,
       defaults: state.defaults,
       layers: state.layers,
       activeLayerId: state.activeLayerId,
@@ -167,6 +181,11 @@ function loadFromStorage() {
     if (typeof data.gridSize === 'number') state.gridSize = data.gridSize;
     if (typeof data.snapGrid === 'boolean') state.snapGrid = data.snapGrid;
     if (typeof data.snapSmart === 'boolean') state.snapSmart = data.snapSmart;
+    if (data.cad) {
+      if (VALID_UNITS.includes(data.cad.unit)) state.cad.unit = data.cad.unit;
+      if (typeof data.cad.pxPerMm === 'number' && data.cad.pxPerMm > 0) state.cad.pxPerMm = data.cad.pxPerMm;
+      if (typeof data.cad.showDims === 'boolean') state.cad.showDims = data.cad.showDims;
+    }
     if (data.defaults) state.defaults = { ...state.defaults, ...data.defaults };
     if (Array.isArray(data.layers)) state.layers = data.layers;
     if (typeof data.activeLayerId === 'number') state.activeLayerId = data.activeLayerId;
@@ -183,6 +202,7 @@ function loadFromStorage() {
 function pushHistory() {
   const snapshot = JSON.stringify({
     canvas: state.canvas,
+    cad: state.cad,
     layers: state.layers,
     activeLayerId: state.activeLayerId,
     shapes: state.shapes,
@@ -211,6 +231,7 @@ function redo() {
 function restoreSnapshot(raw) {
   const snap = JSON.parse(raw);
   state.canvas = snap.canvas;
+  if (snap.cad) state.cad = { ...state.cad, ...snap.cad };
   if (Array.isArray(snap.layers)) state.layers = snap.layers;
   if (typeof snap.activeLayerId === 'number') state.activeLayerId = snap.activeLayerId;
   state.shapes = snap.shapes;
@@ -220,6 +241,7 @@ function restoreSnapshot(raw) {
     return s && isShapeEditable(s);
   });
   syncCanvasSizeUI();
+  syncCadUI();
   resizeCanvasElement();
   updateHistoryButtons();
   syncInspector();
@@ -550,7 +572,7 @@ function drawGuidesAndMatches(c) {
         c.stroke();
       }
       // Small flat pill showing matched dimension
-      const txt = `= ${m.value}px`;
+      const txt = `= ${formatLength(m.value, state.cad.unit, state.cad.pxPerMm)}`;
       c.font = `700 ${11 * inv}px ui-monospace, monospace`;
       const tw = c.measureText(txt).width + 10 * inv;
       const th = 18 * inv;
@@ -594,6 +616,133 @@ function drawGuidesAndMatches(c) {
   c.restore();
 }
 
+function drawCadCalloutPill(c, cx, cy, text, isDark) {
+  c.font = '700 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+  const tw = c.measureText(text).width + 8;
+  const th = 16;
+  c.fillStyle = isDark ? '#1F2428' : '#FFFFFF';
+  c.fillRect(cx - tw / 2, cy - th / 2, tw, th);
+  c.strokeStyle = isDark ? '#666B70' : '#B8B8B0';
+  c.lineWidth = 1;
+  c.strokeRect(cx - tw / 2, cy - th / 2, tw, th);
+  c.fillStyle = isDark ? '#EAEAE6' : '#232320';
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  c.fillText(text, cx, cy);
+}
+
+function drawCadDimensions(c) {
+  if (!state.cad.showDims) return;
+  const { unit, pxPerMm } = state.cad;
+  const isDark = state.canvas.bg === '#1F2428';
+  const lineCol = isDark ? '#A0A6AE' : '#4C4C46';
+
+  c.save();
+  for (const layer of state.layers) {
+    if (!layer.visible) continue;
+    for (const s of state.shapes) {
+      if (s.layerId !== layer.id || s.type === 'text') continue;
+      c.save();
+      c.globalAlpha = Math.max(0.55, layer.opacity);
+      c.strokeStyle = lineCol;
+      c.lineWidth = 1;
+      c.setLineDash([]);
+
+      if (s.type === 'line' || s.type === 'arrow') {
+        const len = Math.hypot(s.x2 - s.x, s.y2 - s.y);
+        if (len >= 8) {
+          const mx = (s.x + s.x2) / 2;
+          const my = (s.y + s.y2) / 2 - 14;
+          drawCadCalloutPill(c, mx, my, formatLength(len, unit, pxPerMm), isDark);
+        }
+        c.restore();
+        continue;
+      }
+
+      const b = getShapeBounds(s);
+      if (b.w < 8 && b.h < 8) {
+        c.restore();
+        continue;
+      }
+
+      const offset = 12;
+      const tick = 4;
+      const isEqualCircle = s.type === 'circle' && Math.abs(b.w - b.h) < 1;
+
+      // Top horizontal width (or diameter for circle)
+      const yLine = b.y - offset >= 12 ? b.y - offset : b.bottom + offset;
+      c.beginPath();
+      c.moveTo(b.x, yLine);
+      c.lineTo(b.right, yLine);
+      c.moveTo(b.x, yLine - tick);
+      c.lineTo(b.x, yLine + tick);
+      c.moveTo(b.right, yLine - tick);
+      c.lineTo(b.right, yLine + tick);
+      c.stroke();
+
+      const wLabel = isEqualCircle
+        ? `Ø ${formatLength(b.w, unit, pxPerMm)}`
+        : formatLength(b.w, unit, pxPerMm);
+      drawCadCalloutPill(c, b.cx, yLine, wLabel, isDark);
+
+      // Right vertical height (skip for equal-diameter circles)
+      if (!isEqualCircle) {
+        const xLine = b.right + offset <= state.canvas.w - 32 ? b.right + offset : b.x - offset;
+        c.beginPath();
+        c.moveTo(xLine, b.y);
+        c.lineTo(xLine, b.bottom);
+        c.moveTo(xLine - tick, b.y);
+        c.lineTo(xLine + tick, b.y);
+        c.moveTo(xLine - tick, b.bottom);
+        c.lineTo(xLine + tick, b.bottom);
+        c.stroke();
+
+        const hLabel = formatLength(b.h, unit, pxPerMm);
+        drawCadCalloutPill(c, xLine, b.cy, hLabel, isDark);
+      }
+
+      c.restore();
+    }
+  }
+
+  // Flat CAD Scale Bar in bottom-right corner
+  const bar = pickScaleBarLength(unit, pxPerMm);
+  const pad = 14;
+  const x2 = state.canvas.w - pad;
+  const x1 = Math.max(pad, x2 - bar.px);
+  const y = state.canvas.h - pad;
+  const scaleText = `${bar.label}  (${state.cad.pxPerMm} px = 1 mm)`;
+
+  c.font = '700 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+  const boxW = Math.max(x2 - x1 + 16, c.measureText(scaleText).width + 16);
+  const boxH = 30;
+  const bx = state.canvas.w - pad - boxW + 8;
+  const by = state.canvas.h - pad - boxH + 6;
+
+  c.fillStyle = isDark ? 'rgba(31,36,40,0.92)' : 'rgba(255,255,255,0.94)';
+  c.fillRect(bx, by, boxW, boxH);
+  c.strokeStyle = isDark ? '#585E66' : '#C8C8C0';
+  c.lineWidth = 1;
+  c.strokeRect(bx, by, boxW, boxH);
+
+  c.strokeStyle = isDark ? '#EAEAE6' : '#1A1A18';
+  c.lineWidth = 2;
+  c.beginPath();
+  c.moveTo(x1, y);
+  c.lineTo(x2, y);
+  c.moveTo(x1, y - 5);
+  c.lineTo(x1, y + 1);
+  c.moveTo(x2, y - 5);
+  c.lineTo(x2, y + 1);
+  c.stroke();
+
+  c.fillStyle = isDark ? '#EAEAE6' : '#1A1A18';
+  c.textAlign = 'right';
+  c.textBaseline = 'bottom';
+  c.fillText(scaleText, x2, y - 6);
+  c.restore();
+}
+
 function render() {
   const dpr = window.devicePixelRatio || 1;
   ctx.save();
@@ -620,6 +769,7 @@ function render() {
     ctx.restore();
   }
 
+  drawCadDimensions(ctx);
   drawSelectionOverlay(ctx);
   drawGuidesAndMatches(ctx);
   ctx.restore();
@@ -869,7 +1019,12 @@ function onPointerDown(evt) {
 
 function onPointerMove(evt) {
   const pt = getCanvasPoint(evt);
-  $('status-coords').textContent = `${Math.round(pt.x)}, ${Math.round(pt.y)}`;
+  const { unit, pxPerMm } = state.cad;
+  if (unit === 'px') {
+    $('status-coords').textContent = `${Math.round(pt.x)}, ${Math.round(pt.y)} px (${formatLength(pt.x, 'mm', pxPerMm, false)}, ${formatLength(pt.y, 'mm', pxPerMm, false)} mm)`;
+  } else {
+    $('status-coords').textContent = `${formatLength(pt.x, unit, pxPerMm, false)}, ${formatLength(pt.y, unit, pxPerMm, false)} ${unit} (${Math.round(pt.x)}, ${Math.round(pt.y)} px)`;
+  }
 
   if (!interaction) {
     if (state.tool === 'select') {
@@ -969,7 +1124,7 @@ function onPointerMove(evt) {
       state.guides = sp.guides;
       state.sizeMatches = [];
       const len = Math.round(Math.hypot(s.x2 - s.x, s.y2 - s.y));
-      state.liveBadge = { x: s.x2 + 10, y: s.y2 - 24, text: `${len}px`, matched: false };
+      state.liveBadge = { x: s.x2 + 10, y: s.y2 - 24, text: formatLength(len, state.cad.unit, state.cad.pxPerMm), matched: false };
       render();
       return;
     }
@@ -1014,7 +1169,7 @@ function onPointerMove(evt) {
     state.liveBadge = {
       x: s.x + s.w + 8,
       y: s.y + s.h + 6,
-      text: `${s.w} × ${s.h}`,
+      text: formatDualDims(s.w, s.h, state.cad.unit, state.cad.pxPerMm),
       matched: res.sizeMatches.length > 0,
     };
     $('status-snap-info').textContent = res.label;
@@ -1100,7 +1255,7 @@ function onPointerMove(evt) {
     state.liveBadge = {
       x: s.x + s.w + 8,
       y: s.y + s.h + 6,
-      text: `${s.w} × ${s.h}`,
+      text: formatDualDims(s.w, s.h, state.cad.unit, state.cad.pxPerMm),
       matched: res.sizeMatches.length > 0,
     };
     $('status-snap-info').textContent = res.label;
@@ -1345,12 +1500,14 @@ function syncGeometryInputs() {
   const selected = getSelectedShapes();
   const single = selected.length === 1 ? selected[0] : null;
   const inputs = [$('prop-x'), $('prop-y'), $('prop-w'), $('prop-h'), $('prop-label')];
+  const { unit, pxPerMm } = state.cad;
 
   if (!single) {
     const activeLayer = getActiveLayer();
     const layerTag = activeLayer ? `${activeLayer.name}${activeLayer.opacity < 1 ? ` (${Math.round(activeLayer.opacity * 100)}%)` : ''}` : '';
     $('sel-type-badge').textContent = selected.length > 1 ? `${selected.length} selected` : 'None';
     inputs.forEach(inp => { inp.value = ''; inp.disabled = true; });
+    $('prop-dual-readout').textContent = `Scale: ${pxPerMm} px = 1 mm · Type 20mm or 400px`;
     $('status-selection').textContent = selected.length > 1
       ? `${selected.length} shapes selected`
       : `${layerTag} — click & drag to draw, double-click any shape to label`;
@@ -1360,13 +1517,123 @@ function syncGeometryInputs() {
   const b = getShapeBounds(single);
   const sLayer = getLayerById(single.layerId);
   $('sel-type-badge').textContent = single.type;
-  $('prop-x').value = Math.round(b.x);
-  $('prop-y').value = Math.round(b.y);
-  $('prop-w').value = Math.round(b.w);
-  $('prop-h').value = Math.round(b.h);
+  $('prop-x').value = formatLength(b.x, unit, pxPerMm);
+  $('prop-y').value = formatLength(b.y, unit, pxPerMm);
+  $('prop-w').value = formatLength(b.w, unit, pxPerMm);
+  $('prop-h').value = formatLength(b.h, unit, pxPerMm);
   $('prop-label').value = single.label || '';
   inputs.forEach(inp => { inp.disabled = false; });
-  $('status-selection').textContent = `${sLayer ? sLayer.name + ' · ' : ''}${single.type} · ${Math.round(b.w)} × ${Math.round(b.h)} at (${Math.round(b.x)}, ${Math.round(b.y)})`;
+
+  if (single.type === 'line' || single.type === 'arrow') {
+    const len = Math.hypot(single.x2 - single.x, single.y2 - single.y);
+    const secUnit = unit === 'px' ? 'mm' : 'px';
+    $('prop-dual-readout').textContent = `Length ${formatLength(len, unit, pxPerMm)} · ${formatLength(len, secUnit, pxPerMm)}`;
+  } else if (single.type === 'circle' && Math.abs(b.w - b.h) < 1) {
+    const secUnit = unit === 'px' ? 'mm' : 'px';
+    $('prop-dual-readout').textContent = `Ø ${formatLength(b.w, unit, pxPerMm)} (r ${formatLength(b.w / 2, unit, pxPerMm)}) · ${formatLength(b.w, secUnit, pxPerMm)}`;
+  } else {
+    $('prop-dual-readout').textContent = formatDualDims(b.w, b.h, unit, pxPerMm);
+  }
+
+  $('status-selection').textContent = `${sLayer ? sLayer.name + ' · ' : ''}${single.type} · ${formatDualDims(b.w, b.h, unit, pxPerMm)}`;
+}
+
+function syncCadUI() {
+  const { unit, pxPerMm, showDims } = state.cad;
+  document.querySelectorAll('#unit-switcher .seg-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.unit === unit);
+  });
+  $('cad-px-per-mm').value = String(pxPerMm);
+
+  const presetEl = $('cad-scale-preset');
+  const match = Array.from(presetEl.options).find(o => o.value !== 'custom' && Math.abs(Number(o.value) - pxPerMm) < 0.01);
+  presetEl.value = match ? match.value : 'custom';
+
+  $('btn-cad-dims').classList.toggle('active', showDims);
+  const physUnit = unit === 'px' ? 'mm' : unit;
+  $('cad-canvas-readout').textContent = `${formatDims(state.canvas.w, state.canvas.h, physUnit, pxPerMm)}`;
+
+  // Show unit equivalents in grid spacing dropdown
+  const gridSelect = $('grid-size');
+  for (const opt of gridSelect.options) {
+    const px = Number(opt.value);
+    opt.textContent = unit === 'px'
+      ? `${px}px`
+      : `${px}px (${formatLength(px, unit, pxPerMm)})`;
+  }
+
+  // Sync Place Exact height input state for Square/Circle
+  const pType = $('place-type').value;
+  const isLocked = pType === 'square' || pType === 'circle';
+  $('place-h').disabled = isLocked;
+  if (isLocked) $('place-h').value = $('place-w').value;
+}
+
+function placeExactShape() {
+  const activeLayer = getActiveLayer();
+  if (!activeLayer || !activeLayer.visible || activeLayer.locked) {
+    const reason = !activeLayer?.visible ? 'hidden' : 'locked';
+    showToast(`"${activeLayer?.name || 'Layer'}" is ${reason} — unhide/unlock or switch layer`);
+    return;
+  }
+
+  const type = $('place-type').value;
+  const { unit, pxPerMm } = state.cad;
+  const rawW = parseLength($('place-w').value, unit, pxPerMm);
+  const isLocked = type === 'square' || type === 'circle';
+  const rawH = isLocked ? rawW : parseLength($('place-h').value, unit, pxPerMm);
+
+  if (!rawW || rawW < 1) {
+    showToast('Enter a valid width like 20mm or 400px');
+    return;
+  }
+  if (type !== 'line' && (!rawH || rawH < 1)) {
+    showToast('Enter a valid height like 10mm or 200px');
+    return;
+  }
+
+  const w = Math.max(2, Math.round(rawW));
+  const h = type === 'line' ? Math.round(rawH || 0) : Math.max(2, Math.round(rawH));
+
+  // Center on canvas, cascading slightly if another shape sits at the same origin
+  let x = Math.round((state.canvas.w - w) / 2);
+  let y = Math.round((state.canvas.h - h) / 2);
+  if (state.snapGrid) {
+    x = snapToGrid(x, state.gridSize);
+    y = snapToGrid(y, state.gridSize);
+  }
+  let bump = 0;
+  while (state.shapes.some(s => Math.abs(s.x - x) < 4 && Math.abs(s.y - y) < 4) && bump < 12) {
+    x += state.gridSize;
+    y += state.gridSize;
+    bump++;
+  }
+
+  const shape = {
+    id: nextId++,
+    layerId: activeLayer.id,
+    type,
+    x,
+    y,
+    w,
+    h: type === 'line' ? 0 : h,
+    x2: x + w,
+    y2: y + (type === 'line' ? h : 0),
+    label: '',
+    ...state.defaults,
+  };
+
+  state.shapes.push(shape);
+  state.selectedIds = [shape.id];
+  setTool('select');
+  pushHistory();
+  syncInspector();
+  render();
+
+  const summary = type === 'line'
+    ? formatLength(Math.hypot(w, h), unit, pxPerMm)
+    : formatDualDims(w, h, unit, pxPerMm);
+  showToast(`Placed ${type} · ${summary}`);
 }
 
 function syncCanvasSizeUI() {
@@ -1758,6 +2025,7 @@ function renderCleanExportCanvas(scale = 2) {
     }
     octx.restore();
   }
+  drawCadDimensions(octx);
   return out;
 }
 
@@ -1847,6 +2115,54 @@ function downloadSvg() {
     }
     parts.push('  </g>');
   }
+
+  if (state.cad.showDims) {
+    const { unit, pxPerMm } = state.cad;
+    const isDark = bg === '#1F2428';
+    const lineCol = isDark ? '#A0A6AE' : '#4C4C46';
+    const pillBg = isDark ? '#1F2428' : '#FFFFFF';
+    const pillText = isDark ? '#EAEAE6' : '#232320';
+    parts.push('  <g data-cad="dimensions">');
+    for (const layer of state.layers) {
+      if (!layer.visible) continue;
+      for (const s of state.shapes) {
+        if (s.layerId !== layer.id || s.type === 'text') continue;
+        if (s.type === 'line' || s.type === 'arrow') {
+          const len = Math.hypot(s.x2 - s.x, s.y2 - s.y);
+          if (len >= 8) {
+            const mx = ((s.x + s.x2) / 2).toFixed(1);
+            const my = ((s.y + s.y2) / 2 - 14).toFixed(1);
+            parts.push(`    <text x="${mx}" y="${my}" fill="${pillText}" font-family="monospace" font-weight="700" font-size="10" text-anchor="middle">${escapeXml(formatLength(len, unit, pxPerMm))}</text>`);
+          }
+          continue;
+        }
+        const b = getShapeBounds(s);
+        const offset = 12;
+        const yLine = b.y - offset >= 12 ? b.y - offset : b.bottom + offset;
+        const isEqualCircle = s.type === 'circle' && Math.abs(b.w - b.h) < 1;
+        const wLabel = isEqualCircle ? `Ø ${formatLength(b.w, unit, pxPerMm)}` : formatLength(b.w, unit, pxPerMm);
+        parts.push(`    <line x1="${b.x}" y1="${yLine}" x2="${b.right}" y2="${yLine}" stroke="${lineCol}" stroke-width="1" />`);
+        parts.push(`    <rect x="${b.cx - 28}" y="${yLine - 8}" width="56" height="16" fill="${pillBg}" stroke="${lineCol}" stroke-width="0.75" />`);
+        parts.push(`    <text x="${b.cx}" y="${yLine}" fill="${pillText}" font-family="monospace" font-weight="700" font-size="10" text-anchor="middle" dominant-baseline="middle">${escapeXml(wLabel)}</text>`);
+        if (!isEqualCircle) {
+          const xLine = b.right + offset <= w - 32 ? b.right + offset : b.x - offset;
+          const hLabel = formatLength(b.h, unit, pxPerMm);
+          parts.push(`    <line x1="${xLine}" y1="${b.y}" x2="${xLine}" y2="${b.bottom}" stroke="${lineCol}" stroke-width="1" />`);
+          parts.push(`    <rect x="${xLine - 28}" y="${b.cy - 8}" width="56" height="16" fill="${pillBg}" stroke="${lineCol}" stroke-width="0.75" />`);
+          parts.push(`    <text x="${xLine}" y="${b.cy}" fill="${pillText}" font-family="monospace" font-weight="700" font-size="10" text-anchor="middle" dominant-baseline="middle">${escapeXml(hLabel)}</text>`);
+        }
+      }
+    }
+    const bar = pickScaleBarLength(unit, pxPerMm);
+    const pad = 14;
+    const x2 = w - pad;
+    const x1 = Math.max(pad, x2 - bar.px);
+    const y = h - pad;
+    parts.push(`    <line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke="${pillText}" stroke-width="2" />`);
+    parts.push(`    <text x="${x2}" y="${y - 6}" fill="${pillText}" font-family="monospace" font-weight="700" font-size="10" text-anchor="end">${escapeXml(`${bar.label} (${pxPerMm} px = 1 mm)`)}</text>`);
+    parts.push('  </g>');
+  }
+
   parts.push('</svg>');
 
   const blob = new Blob([parts.join('\n')], { type: 'image/svg+xml' });
@@ -1888,6 +2204,7 @@ function bindEvents() {
     state.canvas.w = w;
     state.canvas.h = h;
     syncCanvasSizeUI();
+    syncCadUI();
     fitCanvasToView();
     pushHistory();
   });
@@ -1898,11 +2215,69 @@ function bindEvents() {
     state.canvas.w = w;
     state.canvas.h = h;
     syncCanvasSizeUI();
+    syncCadUI();
     fitCanvasToView();
     pushHistory();
   };
   $('canvas-width').addEventListener('change', applyCustomSize);
   $('canvas-height').addEventListener('change', applyCustomSize);
+
+  // CAD Units, Scale Factor & Place Exact controls
+  document.querySelectorAll('#unit-switcher .seg-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.cad.unit = btn.dataset.unit;
+      saveToStorage();
+      syncCadUI();
+      syncGeometryInputs();
+      render();
+    });
+  });
+
+  const applyScaleValue = val => {
+    const num = Number(val);
+    if (!Number.isFinite(num) || num <= 0) {
+      syncCadUI();
+      return;
+    }
+    state.cad.pxPerMm = Math.max(0.1, Math.min(500, num));
+    pushHistory();
+    syncCadUI();
+    syncGeometryInputs();
+    render();
+    showToast(`Scale set to ${state.cad.pxPerMm} px = 1 mm`);
+  };
+
+  $('cad-px-per-mm').addEventListener('change', e => applyScaleValue(e.target.value));
+  $('cad-scale-preset').addEventListener('change', e => {
+    if (e.target.value === 'custom') return;
+    applyScaleValue(e.target.value);
+  });
+  $('btn-cad-dims').addEventListener('click', () => {
+    state.cad.showDims = !state.cad.showDims;
+    saveToStorage();
+    syncCadUI();
+    render();
+  });
+
+  $('place-type').addEventListener('change', () => {
+    const t = $('place-type').value;
+    if (t === 'line') $('place-h').value = '0';
+    else if ($('place-h').value === '0') $('place-h').value = '10mm';
+    syncCadUI();
+  });
+  $('place-w').addEventListener('input', () => {
+    const t = $('place-type').value;
+    if (t === 'square' || t === 'circle') $('place-h').value = $('place-w').value;
+  });
+  [$('place-w'), $('place-h')].forEach(inp => {
+    inp.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        placeExactShape();
+      }
+    });
+  });
+  $('btn-place-exact').addEventListener('click', placeExactShape);
 
   document.querySelectorAll('.mini-swatch[data-bg]').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -2062,28 +2437,49 @@ function bindEvents() {
     syncInspector();
   });
 
-  // Geometry inputs
+  // Geometry inputs (accepts mm, cm, in, px, or bare numbers in active unit!)
   const updateSingleGeom = () => {
     const s = getPrimarySelected();
     if (!s || state.selectedIds.length !== 1) return;
-    const x = Number($('prop-x').value);
-    const y = Number($('prop-y').value);
-    const w = Math.max(4, Number($('prop-w').value));
-    const h = Math.max(4, Number($('prop-h').value));
+    const { unit, pxPerMm } = state.cad;
+    const b = getShapeBounds(s);
+    const parsedX = parseLength($('prop-x').value, unit, pxPerMm);
+    const parsedY = parseLength($('prop-y').value, unit, pxPerMm);
+    const parsedW = parseLength($('prop-w').value, unit, pxPerMm);
+    const parsedH = parseLength($('prop-h').value, unit, pxPerMm);
+
+    const x = parsedX !== null ? Math.round(parsedX) : Math.round(b.x);
+    const y = parsedY !== null ? Math.round(parsedY) : Math.round(b.y);
+    const w = parsedW !== null ? Math.max(2, Math.round(parsedW)) : Math.round(b.w);
+    const h = parsedH !== null ? Math.max(2, Math.round(parsedH)) : Math.round(b.h);
+
     if (s.type === 'line' || s.type === 'arrow') {
-      const b = getShapeBounds(s);
       const dx = x - b.x;
       const dy = y - b.y;
       s.x += dx; s.x2 += dx;
       s.y += dy; s.y2 += dy;
+      if (parsedW !== null || parsedH !== null) {
+        const signX = s.x2 >= s.x ? 1 : -1;
+        const signY = s.y2 >= s.y ? 1 : -1;
+        if (parsedW !== null) s.x2 = s.x + signX * Math.round(Math.abs(parsedW));
+        if (parsedH !== null) s.y2 = s.y + signY * Math.round(Math.abs(parsedH));
+      }
     } else {
       s.x = x; s.y = y; s.w = w; s.h = h;
     }
     pushHistory();
+    syncGeometryInputs();
     render();
   };
   ['prop-x', 'prop-y', 'prop-w', 'prop-h'].forEach(id => {
     $(id).addEventListener('change', updateSingleGeom);
+    $(id).addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        updateSingleGeom();
+        $(id).blur();
+      }
+    });
   });
   $('prop-label').addEventListener('input', e => {
     const s = getPrimarySelected();
@@ -2220,6 +2616,13 @@ function bindEvents() {
       state.showGrid = !state.showGrid;
       syncCanvasSizeUI();
       render();
+      return;
+    }
+    if (!mod && key === 'd') {
+      state.cad.showDims = !state.cad.showDims;
+      saveToStorage();
+      syncCadUI();
+      render();
     }
   });
 
@@ -2235,6 +2638,7 @@ function init() {
   loadFromStorage();
   bindEvents();
   syncCanvasSizeUI();
+  syncCadUI();
   setTool('select');
   syncInspector();
   fitCanvasToView();

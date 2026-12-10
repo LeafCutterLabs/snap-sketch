@@ -83,6 +83,58 @@
       </div>
     </header>
 
+    <!-- CAD Scale & Exact Dimensions Bar -->
+    <div class="cad-bar" aria-label="CAD scale and exact dimensions">
+      <div class="topbar-group">
+        <span class="field-label">Units</span>
+        <div class="segmented-group" id="unit-switcher" role="group" aria-label="Display unit">
+          <button class="seg-btn active" data-unit="mm">mm</button>
+          <button class="seg-btn" data-unit="cm">cm</button>
+          <button class="seg-btn" data-unit="in">in</button>
+          <button class="seg-btn" data-unit="px">px</button>
+        </div>
+      </div>
+
+      <div class="topbar-divider"></div>
+
+      <div class="topbar-group">
+        <span class="field-label">Scale</span>
+        <div class="scale-control" title="Pixels per 1 millimeter (e.g., 20 px = 1 mm)">
+          <input id="cad-px-per-mm" type="number" min="0.1" max="500" step="1" value="20" aria-label="Pixels per millimeter" />
+          <span class="scale-eq">px = 1 mm</span>
+        </div>
+        <select id="cad-scale-preset" class="select-input compact" title="Quick CAD scale presets">
+          <option value="custom">Preset</option>
+          <option value="1">1 px = 1 mm</option>
+          <option value="5">5 px = 1 mm</option>
+          <option value="10">10 px = 1 mm</option>
+          <option value="20" selected>20 px = 1 mm</option>
+          <option value="40">40 px = 1 mm</option>
+          <option value="3.7795">96 DPI (3.78 px/mm)</option>
+        </select>
+        <button id="btn-cad-dims" class="chip-btn compact active" title="Show CAD dimension lines and scale bar on canvas and exports (D)">CAD Dims</button>
+        <span id="cad-canvas-readout" class="cad-readout" title="Physical canvas dimensions at current scale">60 × 40 mm</span>
+      </div>
+
+      <div class="topbar-divider"></div>
+
+      <div class="topbar-group quick-place-group">
+        <span class="field-label">Place Exact</span>
+        <select id="place-type" class="select-input compact" aria-label="Shape type to place">
+          <option value="rect">Rect</option>
+          <option value="square">Square</option>
+          <option value="circle">Circle</option>
+          <option value="ellipse">Oval</option>
+          <option value="triangle">Triangle</option>
+          <option value="line">Line</option>
+        </select>
+        <input id="place-w" type="text" class="cad-dim-input" value="20mm" placeholder="20mm / 400px" title="Width (accepts mm, cm, in, px, or bare number in active unit)" aria-label="Exact width" />
+        <span class="dim-x">×</span>
+        <input id="place-h" type="text" class="cad-dim-input" value="10mm" placeholder="10mm / 200px" title="Height (accepts mm, cm, in, px, or bare number in active unit)" aria-label="Exact height" />
+        <button id="btn-place-exact" class="btn-secondary compact-btn" title="Drop a shape with these exact dimensions onto the active layer">+ Place</button>
+      </div>
+    </div>
+
     <!-- Main Workspace -->
     <div class="workspace">
       <!-- Left Tool Rail -->
@@ -307,11 +359,12 @@
             <span id="sel-type-badge" class="type-badge">None</span>
           </div>
           <div class="geom-grid">
-            <label class="geom-field"><span>X</span><input id="prop-x" type="number" step="1" disabled /></label>
-            <label class="geom-field"><span>Y</span><input id="prop-y" type="number" step="1" disabled /></label>
-            <label class="geom-field"><span>W</span><input id="prop-w" type="number" min="4" step="1" disabled /></label>
-            <label class="geom-field"><span>H</span><input id="prop-h" type="number" min="4" step="1" disabled /></label>
+            <label class="geom-field"><span>X</span><input id="prop-x" type="text" placeholder="mm / px" disabled /></label>
+            <label class="geom-field"><span>Y</span><input id="prop-y" type="text" placeholder="mm / px" disabled /></label>
+            <label class="geom-field"><span>W</span><input id="prop-w" type="text" placeholder="20mm / 400px" disabled /></label>
+            <label class="geom-field"><span>H</span><input id="prop-h" type="text" placeholder="10mm / 200px" disabled /></label>
           </div>
+          <div id="prop-dual-readout" class="dual-readout">Type values like 20mm or 400px</div>
 
           <div class="sub-label spaced-top">Label Text</div>
           <input id="prop-label" type="text" class="text-input" placeholder="Optional shape label..." disabled />
