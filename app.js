@@ -1694,20 +1694,31 @@ function onPointerMove(evt) {
   }
 }
 
-function onPointerUp() {
+function onPointerUp(evt) {
   if (!interaction) return;
 
   if (interaction.mode === 'marquee' && state.marquee) {
     const m = state.marquee;
     if (m.w > 4 || m.h > 4) {
+      // Only grab shapes fully enclosed by the selection box
+      const isEnclosed = s => {
+        const b = getShapeBounds(s);
+        return b.x >= m.x && b.right <= m.x + m.w && b.y >= m.y && b.bottom <= m.y + m.h;
+      };
       const hitIds = state.shapes
         .filter(s => {
-          if (!isShapeEditable(s)) return false;
-          const b = getShapeBounds(s);
-          return b.x < m.x + m.w && b.right > m.x && b.y < m.y + m.h && b.bottom > m.y;
+          if (!isShapeEditable(s) || !isEnclosed(s)) return false;
+          // A group is only grabbed when every one of its members is fully enclosed
+          if (s.groupId) {
+            return getGroupMembers(s.groupId).filter(isShapeEditable).every(isEnclosed);
+          }
+          return true;
         })
         .map(s => s.id);
-      state.selectedIds = expandIdsWithGroups(hitIds);
+      const nextIds = expandIdsWithGroups(hitIds);
+      state.selectedIds = evt?.shiftKey
+        ? Array.from(new Set([...state.selectedIds, ...nextIds]))
+        : nextIds;
     }
     state.marquee = null;
   } else if (interaction.mode === 'draw') {
