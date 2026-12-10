@@ -17,6 +17,7 @@ import {
   formatLength,
   formatDims,
   formatDualDims,
+  formatNumber,
   parseLength,
   pickScaleBarLength,
   normalizeAngle,
@@ -41,6 +42,7 @@ const state = {
     pxPerMm: 20,
     showDims: true,
     angleSnap: 15,
+    nudge: '1px', // arrow-key move step; any length string parseLength accepts
   },
   tool: 'select',
   colorTarget: 'fill', // 'fill' | 'stroke'
@@ -89,6 +91,15 @@ const inlineLabelInput = $('inline-label-input');
 
 function cloneShapes(list) {
   return list.map(s => ({ ...s }));
+}
+
+/**
+ * Arrow-key nudge step in canvas pixels, parsed with the CAD scale factor
+ * (e.g. "10px", ".25mm", "0.1in"). Returns null if the string is invalid or not positive.
+ */
+function getNudgePx(raw = state.cad.nudge) {
+  const px = parseLength(raw, state.cad.unit, state.cad.pxPerMm);
+  return px !== null && Number.isFinite(px) && px > 0 ? px : null;
 }
 
 function getSelectedShapes() {
@@ -252,6 +263,7 @@ function loadFromStorage() {
       if (typeof data.cad.pxPerMm === 'number' && data.cad.pxPerMm > 0) state.cad.pxPerMm = data.cad.pxPerMm;
       if (typeof data.cad.showDims === 'boolean') state.cad.showDims = data.cad.showDims;
       if (typeof data.cad.angleSnap === 'number' && data.cad.angleSnap >= 0) state.cad.angleSnap = data.cad.angleSnap;
+      if (typeof data.cad.nudge === 'string' && getNudgePx(data.cad.nudge) !== null) state.cad.nudge = data.cad.nudge;
     }
     if (data.defaults) state.defaults = { ...state.defaults, ...data.defaults };
     if (Array.isArray(data.layers)) state.layers = data.layers;
@@ -820,6 +832,10 @@ function drawGuidesAndMatches(c) {
   }
 
   c.restore();
+}
+
+function physUnitFor(unit) {
+  return unit === 'px' ? 'mm' : unit;
 }
 
 function drawCadCalloutPill(c, cx, cy, text, isDark) {
@@ -2092,8 +2108,18 @@ function syncCadUI() {
   const match = Array.from(presetEl.options).find(o => o.value !== 'custom' && Math.abs(Number(o.value) - pxPerMm) < 0.01);
   presetEl.value = match ? match.value : 'custom';
 
-  $('btn-cad-dims').classList.toggle('active', showDims);
-  const physUnit = unit === 'px' ? 'mm' : unit;
+  const dimsBtn = $('btn-cad-dims');
+  dimsBtn.classList.toggle('active', showDims);
+  dimsBtn.setAttribute('aria-pressed', String(showDims));
+  dimsBtn.textContent = showDims ? 'Dimensions: On' : 'Dimensions: Off';
+
+  const nudgeEl = $('cad-nudge');
+  if (document.activeElement !== nudgeEl) nudgeEl.value = state.cad.nudge;
+  const nudgePx = getNudgePx();
+  nudgeEl.title = nudgePx === null
+    ? 'Arrow-key move step'
+    : `Arrow-key move step = ${formatNumber(nudgePx, 3)} px (${formatLength(nudgePx, physUnitFor(unit), pxPerMm)}). Shift+Arrow moves 10x.`;
+  const physUnit = physUnitFor(unit);
   $('cad-canvas-readout').textContent = `${formatDims(state.canvas.w, state.canvas.h, physUnit, pxPerMm)}`;
 
   // Show unit equivalents in grid spacing dropdown
@@ -2903,6 +2929,29 @@ function bindEvents() {
     render();
   });
 
+  const nudgeInput = $('cad-nudge');
+  const applyNudge = () => {
+    const raw = nudgeInput.value.trim();
+    if (getNudgePx(raw) === null) {
+      nudgeInput.value = state.cad.nudge;
+      showToast('Nudge step must be a positive length, e.g. 10px or .25mm');
+      return;
+    }
+    // A bare number uses the active unit; pin it so later unit switches don't change the step
+    state.cad.nudge = /^[+]?\d*\.?\d+$/.test(raw) ? `${raw}${state.cad.unit}` : raw;
+    saveToStorage();
+    syncCadUI();
+    showToast(`Arrow keys move ${state.cad.nudge} (Shift = 10x)`);
+  };
+  nudgeInput.addEventListener('change', applyNudge);
+  nudgeInput.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === 'Escape') {
+      e.preventDefault();
+      if (e.key === 'Escape') nudgeInput.value = state.cad.nudge;
+      nudgeInput.blur(); // hand arrow keys back to the canvas
+    }
+  });
+
   $('place-type').addEventListener('change', () => {
     const t = $('place-type').value;
     if (t === 'line') $('place-h').value = '0';
@@ -3258,15 +3307,18 @@ function bindEvents() {
     // Arrow key nudging
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key) && state.selectedIds.length > 0) {
       e.preventDefault();
-      const step = e.shiftKey ? state.gridSize : (state.snapGrid ? state.gridSize / 2 : 1);
+      // User-defined step (e.g. 10px, .25mm); Shift moves 10x the step
+      const step = (getNudgePx() ?? 1) * (e.shiftKey ? 10 : 1);
       const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
       const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+      // Keep sub-pixel precision for physical steps, trimming float drift
+      const r = v => Math.round(v * 10000) / 10000;
       for (const s of getSelectedShapes()) {
-        s.x = Math.round(s.x + dx);
-        s.y = Math.round(s.y + dy);
+        s.x = r(s.x + dx);
+        s.y = r(s.y + dy);
         if (s.type === 'line' || s.type === 'arrow') {
-          s.x2 = Math.round(s.x2 + dx);
-          s.y2 = Math.round(s.y2 + dy);
+          s.x2 = r(s.x2 + dx);
+          s.y2 = r(s.y2 + dy);
         }
       }
       pushHistory();

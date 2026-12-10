@@ -1133,3 +1133,7 @@ button {
   font-weight: 600;
   z-index: 100;
 }
+
+.cad-dim-input.nudge-input {
+  width: 64px;
+}

@@ -112,8 +112,15 @@
           <option value="40">40 px = 1 mm</option>
           <option value="3.7795">96 DPI (3.78 px/mm)</option>
         </select>
-        <button id="btn-cad-dims" class="chip-btn compact active" title="Show CAD dimension lines and scale bar on canvas and exports (D)">CAD Dims</button>
+        <button id="btn-cad-dims" class="chip-btn compact active" aria-pressed="true" title="Show or hide dimension callouts and the scale bar on the canvas and in exports (D)">Dimensions: On</button>
         <span id="cad-canvas-readout" class="cad-readout" title="Physical canvas dimensions at current scale">60 × 40 mm</span>
+      </div>
+
+      <div class="topbar-divider"></div>
+
+      <div class="topbar-group">
+        <label class="field-label" for="cad-nudge">Nudge</label>
+        <input id="cad-nudge" type="text" class="cad-dim-input nudge-input" value="1px" placeholder="10px / .25mm" title="Arrow-key move step (accepts mm, cm, in, px). Shift+Arrow moves 10x." aria-label="Arrow-key move step" />
       </div>
 
       <div class="topbar-divider"></div>
