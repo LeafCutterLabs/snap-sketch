@@ -19,6 +19,11 @@ import {
   formatDualDims,
   parseLength,
   pickScaleBarLength,
+  normalizeAngle,
+  snapAngle,
+  parseAngle,
+  formatAngle,
+  rotatePoint,
 } from './units.js';
 
 const STORAGE_KEY = 'snapsketch_state_v1';
@@ -35,6 +40,7 @@ const state = {
     unit: 'mm',
     pxPerMm: 20,
     showDims: true,
+    angleSnap: 15,
   },
   tool: 'select',
   colorTarget: 'fill', // 'fill' | 'stroke'
@@ -185,6 +191,7 @@ function loadFromStorage() {
       if (VALID_UNITS.includes(data.cad.unit)) state.cad.unit = data.cad.unit;
       if (typeof data.cad.pxPerMm === 'number' && data.cad.pxPerMm > 0) state.cad.pxPerMm = data.cad.pxPerMm;
       if (typeof data.cad.showDims === 'boolean') state.cad.showDims = data.cad.showDims;
+      if (typeof data.cad.angleSnap === 'number' && data.cad.angleSnap >= 0) state.cad.angleSnap = data.cad.angleSnap;
     }
     if (data.defaults) state.defaults = { ...state.defaults, ...data.defaults };
     if (Array.isArray(data.layers)) state.layers = data.layers;
@@ -317,6 +324,15 @@ function drawShape(c, s) {
   c.lineJoin = 'miter';
   c.lineCap = 'square';
 
+  const rot = s.type !== 'line' && s.type !== 'arrow' ? (s.rotation || 0) : 0;
+  if (rot) {
+    const cx = s.x + s.w / 2;
+    const cy = s.y + s.h / 2;
+    c.translate(cx, cy);
+    c.rotate((rot * Math.PI) / 180);
+    c.translate(-cx, -cy);
+  }
+
   if (s.strokeDash) {
     const unit = Math.max(4, (s.strokeWidth || 2) * 2.5);
     c.setLineDash([unit, unit * 0.8]);
@@ -401,7 +417,10 @@ function drawShape(c, s) {
   // Optional centered label inside geometric shapes
   if (s.label && s.type !== 'text') {
     c.setLineDash([]);
-    const b = getShapeBounds(s);
+    const cx = s.type === 'line' || s.type === 'arrow' ? (s.x + s.x2) / 2 : s.x + s.w / 2;
+    const cy = s.type === 'line' || s.type === 'arrow'
+      ? (s.y + s.y2) / 2
+      : (s.type === 'triangle' ? s.y + s.h * 0.66 : s.y + s.h / 2);
     const ink = s.fillEnabled
       ? getContrastingInk(s.fillColor)
       : (state.canvas.bg === '#1F2428' ? '#FFFFFF' : '#1A1A18');
@@ -409,8 +428,7 @@ function drawShape(c, s) {
     c.font = '600 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
     c.textAlign = 'center';
     c.textBaseline = 'middle';
-    const cy = s.type === 'triangle' ? b.y + b.h * 0.66 : b.cy;
-    c.fillText(s.label, b.cx, cy);
+    c.fillText(s.label, cx, cy);
   }
 
   c.restore();
@@ -470,7 +488,11 @@ function getResizeHandles(s) {
     ];
   }
   const { x, y, w, h } = s;
-  return [
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  const rot = s.rotation || 0;
+  const stem = 24 / state.zoom;
+  const local = [
     { id: 'nw', x, y, cursor: 'nwse-resize' },
     { id: 'n', x: x + w / 2, y, cursor: 'ns-resize' },
     { id: 'ne', x: x + w, y, cursor: 'nesw-resize' },
@@ -479,7 +501,13 @@ function getResizeHandles(s) {
     { id: 's', x: x + w / 2, y: y + h, cursor: 'ns-resize' },
     { id: 'sw', x, y: y + h, cursor: 'nesw-resize' },
     { id: 'w', x, y: y + h / 2, cursor: 'ew-resize' },
+    { id: 'rot', x: x + w / 2, y: y - stem, cursor: 'grab' },
   ];
+  if (!rot) return local;
+  return local.map(pt => {
+    const rp = rotatePoint(pt.x, pt.y, cx, cy, rot);
+    return { ...pt, x: rp.x, y: rp.y };
+  });
 }
 
 function drawSelectionOverlay(c) {
@@ -500,20 +528,80 @@ function drawSelectionOverlay(c) {
       c.stroke();
       c.setLineDash([]);
     } else {
+      c.save();
+      const cx = s.x + s.w / 2;
+      const cy = s.y + s.h / 2;
+      if (s.rotation) {
+        c.translate(cx, cy);
+        c.rotate((s.rotation * Math.PI) / 180);
+        c.translate(-cx, -cy);
+      }
       c.strokeRect(s.x, s.y, s.w, s.h);
+      c.restore();
     }
   }
 
   // Draw handles when single shape selected
   if (selected.length === 1) {
-    const handles = getResizeHandles(selected[0]);
+    const s = selected[0];
+    const handles = getResizeHandles(s);
     const hs = HANDLE_SIZE * inv;
-    for (const h of handles) {
-      c.fillStyle = '#FFFFFF';
+
+    // Draw rotation stem + pivot crosshair when rotating
+    const nHandle = handles.find(h => h.id === 'n');
+    const rotHandle = handles.find(h => h.id === 'rot');
+    if (nHandle && rotHandle) {
       c.strokeStyle = '#1F5EFF';
       c.lineWidth = 1.5 * inv;
-      c.fillRect(h.x - hs / 2, h.y - hs / 2, hs, hs);
-      c.strokeRect(h.x - hs / 2, h.y - hs / 2, hs, hs);
+      c.beginPath();
+      c.moveTo(nHandle.x, nHandle.y);
+      c.lineTo(rotHandle.x, rotHandle.y);
+      c.stroke();
+
+      if (interaction?.mode === 'rotate') {
+        const cx = s.x + s.w / 2;
+        const cy = s.y + s.h / 2;
+        c.save();
+        c.strokeStyle = '#009E73';
+        c.lineWidth = 1 * inv;
+        c.setLineDash([4 * inv, 3 * inv]);
+        c.beginPath();
+        c.moveTo(cx, cy);
+        c.lineTo(rotHandle.x, rotHandle.y);
+        c.stroke();
+        c.setLineDash([]);
+        // Pivot crosshair
+        c.beginPath();
+        c.moveTo(cx - 5 * inv, cy);
+        c.lineTo(cx + 5 * inv, cy);
+        c.moveTo(cx, cy - 5 * inv);
+        c.lineTo(cx, cy + 5 * inv);
+        c.stroke();
+        c.restore();
+      }
+    }
+
+    for (const h of handles) {
+      if (h.id === 'rot') {
+        const r = 5.5 * inv;
+        c.fillStyle = '#FFFFFF';
+        c.strokeStyle = '#1F5EFF';
+        c.lineWidth = 1.75 * inv;
+        c.beginPath();
+        c.arc(h.x, h.y, r, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.fillStyle = '#1F5EFF';
+        c.beginPath();
+        c.arc(h.x, h.y, 2 * inv, 0, Math.PI * 2);
+        c.fill();
+      } else {
+        c.fillStyle = '#FFFFFF';
+        c.strokeStyle = '#1F5EFF';
+        c.lineWidth = 1.5 * inv;
+        c.fillRect(h.x - hs / 2, h.y - hs / 2, hs, hs);
+        c.strokeRect(h.x - hs / 2, h.y - hs / 2, hs, hs);
+      }
     }
   }
   c.restore();
@@ -653,52 +741,72 @@ function drawCadDimensions(c) {
         if (len >= 8) {
           const mx = (s.x + s.x2) / 2;
           const my = (s.y + s.y2) / 2 - 14;
-          drawCadCalloutPill(c, mx, my, formatLength(len, unit, pxPerMm), isDark);
+          const deg = normalizeAngle((Math.atan2(s.y2 - s.y, s.x2 - s.x) * 180) / Math.PI);
+          const lbl = deg !== 0 && deg !== 180
+            ? `${formatLength(len, unit, pxPerMm)} · ${formatAngle(deg)}`
+            : formatLength(len, unit, pxPerMm);
+          drawCadCalloutPill(c, mx, my, lbl, isDark);
         }
         c.restore();
         continue;
       }
 
-      const b = getShapeBounds(s);
-      if (b.w < 8 && b.h < 8) {
+      if (s.w < 8 && s.h < 8) {
         c.restore();
         continue;
       }
 
+      const cx = s.x + s.w / 2;
+      const cy = s.y + s.h / 2;
+      const rot = s.rotation || 0;
       const offset = 12;
       const tick = 4;
-      const isEqualCircle = s.type === 'circle' && Math.abs(b.w - b.h) < 1;
+      const isEqualCircle = s.type === 'circle' && Math.abs(s.w - s.h) < 1;
+
+      c.save();
+      if (rot) {
+        c.translate(cx, cy);
+        c.rotate((rot * Math.PI) / 180);
+        c.translate(-cx, -cy);
+      }
 
       // Top horizontal width (or diameter for circle)
-      const yLine = b.y - offset >= 12 ? b.y - offset : b.bottom + offset;
+      const yLine = rot || s.y - offset >= 12 ? s.y - offset : s.y + s.h + offset;
       c.beginPath();
-      c.moveTo(b.x, yLine);
-      c.lineTo(b.right, yLine);
-      c.moveTo(b.x, yLine - tick);
-      c.lineTo(b.x, yLine + tick);
-      c.moveTo(b.right, yLine - tick);
-      c.lineTo(b.right, yLine + tick);
+      c.moveTo(s.x, yLine);
+      c.lineTo(s.x + s.w, yLine);
+      c.moveTo(s.x, yLine - tick);
+      c.lineTo(s.x, yLine + tick);
+      c.moveTo(s.x + s.w, yLine - tick);
+      c.lineTo(s.x + s.w, yLine + tick);
       c.stroke();
 
       const wLabel = isEqualCircle
-        ? `Ø ${formatLength(b.w, unit, pxPerMm)}`
-        : formatLength(b.w, unit, pxPerMm);
-      drawCadCalloutPill(c, b.cx, yLine, wLabel, isDark);
+        ? `Ø ${formatLength(s.w, unit, pxPerMm)}`
+        : formatLength(s.w, unit, pxPerMm);
+      drawCadCalloutPill(c, cx, yLine, wLabel, isDark);
 
       // Right vertical height (skip for equal-diameter circles)
       if (!isEqualCircle) {
-        const xLine = b.right + offset <= state.canvas.w - 32 ? b.right + offset : b.x - offset;
+        const xLine = rot || s.x + s.w + offset <= state.canvas.w - 32 ? s.x + s.w + offset : s.x - offset;
         c.beginPath();
-        c.moveTo(xLine, b.y);
-        c.lineTo(xLine, b.bottom);
-        c.moveTo(xLine - tick, b.y);
-        c.lineTo(xLine + tick, b.y);
-        c.moveTo(xLine - tick, b.bottom);
-        c.lineTo(xLine + tick, b.bottom);
+        c.moveTo(xLine, s.y);
+        c.lineTo(xLine, s.y + s.h);
+        c.moveTo(xLine - tick, s.y);
+        c.lineTo(xLine + tick, s.y);
+        c.moveTo(xLine - tick, s.y + s.h);
+        c.lineTo(xLine + tick, s.y + s.h);
         c.stroke();
 
-        const hLabel = formatLength(b.h, unit, pxPerMm);
-        drawCadCalloutPill(c, xLine, b.cy, hLabel, isDark);
+        const hLabel = formatLength(s.h, unit, pxPerMm);
+        drawCadCalloutPill(c, xLine, cy, hLabel, isDark);
+      }
+      c.restore();
+
+      // Upright angle badge when rotated
+      if (rot) {
+        const b = getShapeBounds(s);
+        drawCadCalloutPill(c, b.cx, Math.min(state.canvas.h - 14, b.bottom + 14), `∠ ${formatAngle(rot)}`, isDark);
       }
 
       c.restore();
@@ -792,15 +900,17 @@ function hitTestShape(s, px, py) {
   if (s.type === 'line' || s.type === 'arrow') {
     return distToSegment(px, py, s.x, s.y, s.x2, s.y2) <= tol;
   }
+  const cx = s.x + s.w / 2;
+  const cy = s.y + s.h / 2;
+  const pt = s.rotation ? rotatePoint(px, py, cx, cy, -s.rotation) : { x: px, y: py };
+
   if (s.type === 'circle' || s.type === 'ellipse') {
-    const cx = s.x + s.w / 2;
-    const cy = s.y + s.h / 2;
     const rx = Math.max(1, s.w / 2);
     const ry = Math.max(1, s.h / 2);
-    const norm = ((px - cx) ** 2) / ((rx + tol) ** 2) + ((py - cy) ** 2) / ((ry + tol) ** 2);
+    const norm = ((pt.x - cx) ** 2) / ((rx + tol) ** 2) + ((pt.y - cy) ** 2) / ((ry + tol) ** 2);
     return norm <= 1;
   }
-  return px >= s.x - 3 && px <= s.x + s.w + 3 && py >= s.y - 3 && py <= s.y + s.h + 3;
+  return pt.x >= s.x - 3 && pt.x <= s.x + s.w + 3 && pt.y >= s.y - 3 && pt.y <= s.y + s.h + 3;
 }
 
 function findTopShapeAt(px, py) {
@@ -887,6 +997,17 @@ function onPointerDown(evt) {
     const handle = hitTestHandle(pt.x, pt.y);
     if (handle) {
       const target = getPrimarySelected();
+      if (handle.id === 'rot') {
+        interaction = {
+          mode: 'rotate',
+          shapeId: target.id,
+          cx: target.x + target.w / 2,
+          cy: target.y + target.h / 2,
+          origRotation: target.rotation || 0,
+        };
+        canvas.style.cursor = 'grabbing';
+        return;
+      }
       if (target.type === 'line' || target.type === 'arrow') {
         interaction = {
           mode: 'endpoint',
@@ -898,7 +1019,7 @@ function onPointerDown(evt) {
           mode: 'resize',
           shapeId: target.id,
           handleId: handle.id,
-          orig: { x: target.x, y: target.y, w: target.w, h: target.h },
+          orig: { x: target.x, y: target.y, w: target.w, h: target.h, rotation: target.rotation || 0 },
         };
       }
       return;
@@ -1082,11 +1203,49 @@ function onPointerMove(evt) {
     return;
   }
 
+  if (interaction.mode === 'rotate') {
+    const s = state.shapes.find(item => item.id === interaction.shapeId);
+    if (!s) return;
+    const rawDeg = (Math.atan2(pt.y - interaction.cy, pt.x - interaction.cx) * 180) / Math.PI + 90;
+    const step = state.cad.angleSnap;
+    const res = snapAngle(rawDeg, step, evt.altKey);
+    s.rotation = res.angle;
+    state.guides = [];
+    state.sizeMatches = [];
+    state.liveBadge = {
+      x: pt.x + 14,
+      y: pt.y - 22,
+      text: formatAngle(s.rotation),
+      matched: res.snapped,
+    };
+    $('status-snap-info').textContent = res.snapped
+      ? `Angle snap ${formatAngle(s.rotation)} (${step}° step)`
+      : `Free angle ${formatAngle(s.rotation)}`;
+    syncGeometryInputs();
+    render();
+    return;
+  }
+
   if (interaction.mode === 'endpoint') {
     const s = state.shapes.find(item => item.id === interaction.shapeId);
     if (!s) return;
     const others = getVisibleShapes([s.id]);
-    const sp = snapPoint(pt, others, opts);
+    const anchorX = interaction.pointId === 'p1' ? s.x2 : s.x;
+    const anchorY = interaction.pointId === 'p1' ? s.y2 : s.y;
+    let ex = pt.x;
+    let ey = pt.y;
+    let angleSnapped = false;
+    if (evt.shiftKey && !evt.altKey) {
+      const step = state.cad.angleSnap > 0 ? state.cad.angleSnap : 15;
+      const rawDeg = (Math.atan2(ey - anchorY, ex - anchorX) * 180) / Math.PI;
+      const sn = snapAngle(rawDeg, step, false);
+      const rad = (sn.angle * Math.PI) / 180;
+      const len = Math.hypot(ex - anchorX, ey - anchorY);
+      ex = anchorX + Math.cos(rad) * len;
+      ey = anchorY + Math.sin(rad) * len;
+      angleSnapped = true;
+    }
+    const sp = angleSnapped ? { x: Math.round(ex), y: Math.round(ey), guides: [] } : snapPoint({ x: ex, y: ey }, others, opts);
     if (interaction.pointId === 'p1') {
       s.x = sp.x;
       s.y = sp.y;
@@ -1095,6 +1254,15 @@ function onPointerMove(evt) {
       s.y2 = sp.y;
     }
     state.guides = sp.guides;
+    const len = Math.round(Math.hypot(s.x2 - s.x, s.y2 - s.y));
+    const deg = getShapeAngle(s);
+    state.liveBadge = {
+      x: sp.x + 10,
+      y: sp.y - 24,
+      text: `${formatLength(len, state.cad.unit, state.cad.pxPerMm)} · ${formatAngle(deg)}`,
+      matched: angleSnapped,
+    };
+    syncGeometryInputs();
     render();
     return;
   }
@@ -1111,20 +1279,30 @@ function onPointerMove(evt) {
     if (s.type === 'line' || s.type === 'arrow') {
       let ex = pt.x;
       let ey = pt.y;
-      if (evt.shiftKey) {
-        const angle = Math.atan2(ey - interaction.startY, ex - interaction.startX);
-        const snappedAngle = Math.round(angle / (Math.PI / 4)) * (Math.PI / 4);
+      let angleSnapped = false;
+      if (evt.shiftKey && !evt.altKey) {
+        const step = state.cad.angleSnap > 0 ? state.cad.angleSnap : 15;
+        const rawDeg = (Math.atan2(ey - interaction.startY, ex - interaction.startX) * 180) / Math.PI;
+        const sn = snapAngle(rawDeg, step, false);
+        const rad = (sn.angle * Math.PI) / 180;
         const len = Math.hypot(ex - interaction.startX, ey - interaction.startY);
-        ex = interaction.startX + Math.cos(snappedAngle) * len;
-        ey = interaction.startY + Math.sin(snappedAngle) * len;
+        ex = interaction.startX + Math.cos(rad) * len;
+        ey = interaction.startY + Math.sin(rad) * len;
+        angleSnapped = true;
       }
-      const sp = snapPoint({ x: ex, y: ey }, others, opts);
+      const sp = angleSnapped ? { x: Math.round(ex), y: Math.round(ey), guides: [] } : snapPoint({ x: ex, y: ey }, others, opts);
       s.x2 = sp.x;
       s.y2 = sp.y;
       state.guides = sp.guides;
       state.sizeMatches = [];
       const len = Math.round(Math.hypot(s.x2 - s.x, s.y2 - s.y));
-      state.liveBadge = { x: s.x2 + 10, y: s.y2 - 24, text: formatLength(len, state.cad.unit, state.cad.pxPerMm), matched: false };
+      const deg = getShapeAngle(s);
+      state.liveBadge = {
+        x: s.x2 + 10,
+        y: s.y2 - 24,
+        text: `${formatLength(len, state.cad.unit, state.cad.pxPerMm)} · ${formatAngle(deg)}`,
+        matched: angleSnapped,
+      };
       render();
       return;
     }
@@ -1186,6 +1364,76 @@ function onPointerMove(evt) {
     const isSquareTool = s.type === 'square' || s.type === 'circle';
     const isCorner = ['nw', 'ne', 'sw', 'se'].includes(handleId);
     const lockSquare = isCorner && (isSquareTool ? !evt.shiftKey : evt.shiftKey);
+
+    // Rotated resize: work in local unrotated coordinates and keep the opposite anchor pinned in world space
+    if (orig.rotation) {
+      const origCx = orig.x + orig.w / 2;
+      const origCy = orig.y + orig.h / 2;
+      const localPt = rotatePoint(pt.x, pt.y, origCx, origCy, -orig.rotation);
+      let lx = orig.x;
+      let ly = orig.y;
+      let lw = orig.w;
+      let lh = orig.h;
+
+      if (handleId.includes('e')) lw = Math.max(8, localPt.x - orig.x);
+      if (handleId.includes('w')) {
+        const right = orig.x + orig.w;
+        lx = Math.min(right - 8, localPt.x);
+        lw = right - lx;
+      }
+      if (handleId.includes('s')) lh = Math.max(8, localPt.y - orig.y);
+      if (handleId.includes('n')) {
+        const bottom = orig.y + orig.h;
+        ly = Math.min(bottom - 8, localPt.y);
+        lh = bottom - ly;
+      }
+      if (lockSquare) {
+        const side = Math.max(lw, lh);
+        if (handleId.includes('w')) lx = orig.x + orig.w - side;
+        if (handleId.includes('n')) ly = orig.y + orig.h - side;
+        lw = side;
+        lh = side;
+      }
+      if (opts.gridSnap && !opts.bypass) {
+        const gs = opts.gridSize;
+        if (handleId.includes('e') || handleId.includes('w')) {
+          const snappedW = Math.max(gs, snapToGrid(lw, gs));
+          if (handleId.includes('w')) lx = orig.x + orig.w - snappedW;
+          lw = snappedW;
+        }
+        if (handleId.includes('n') || handleId.includes('s')) {
+          const snappedH = Math.max(gs, snapToGrid(lh, gs));
+          if (handleId.includes('n')) ly = orig.y + orig.h - snappedH;
+          lh = snappedH;
+        }
+        if (lockSquare) {
+          const side = Math.max(lw, lh);
+          if (handleId.includes('w')) lx = orig.x + orig.w - side;
+          if (handleId.includes('n')) ly = orig.y + orig.h - side;
+          lw = side;
+          lh = side;
+        }
+      }
+
+      const newLocalCx = lx + lw / 2;
+      const newLocalCy = ly + lh / 2;
+      const newWorldCenter = rotatePoint(newLocalCx, newLocalCy, origCx, origCy, orig.rotation);
+      s.w = Math.max(4, Math.round(lw));
+      s.h = Math.max(4, Math.round(lh));
+      s.x = Math.round(newWorldCenter.x - s.w / 2);
+      s.y = Math.round(newWorldCenter.y - s.h / 2);
+      state.guides = [];
+      state.sizeMatches = [];
+      state.liveBadge = {
+        x: pt.x + 12,
+        y: pt.y + 10,
+        text: `${formatDualDims(s.w, s.h, state.cad.unit, state.cad.pxPerMm)} · ${formatAngle(s.rotation)}`,
+        matched: false,
+      };
+      syncGeometryInputs();
+      render();
+      return;
+    }
 
     let x = orig.x;
     let y = orig.y;
@@ -1306,7 +1554,7 @@ function onPointerUp() {
     }
   } else if (interaction.mode === 'move') {
     if (interaction.moved) pushHistory();
-  } else if (interaction.mode === 'resize' || interaction.mode === 'endpoint') {
+  } else if (interaction.mode === 'resize' || interaction.mode === 'endpoint' || interaction.mode === 'rotate') {
     pushHistory();
   }
 
@@ -1496,10 +1744,52 @@ function syncInspector() {
   syncGeometryInputs();
 }
 
+function getShapeAngle(s) {
+  if (s.type === 'line' || s.type === 'arrow') {
+    return normalizeAngle((Math.atan2(s.y2 - s.y, s.x2 - s.x) * 180) / Math.PI);
+  }
+  return normalizeAngle(s.rotation || 0);
+}
+
+function setShapeAngle(s, deg) {
+  const norm = normalizeAngle(deg);
+  if (s.type === 'line' || s.type === 'arrow') {
+    const len = Math.max(4, Math.hypot(s.x2 - s.x, s.y2 - s.y));
+    const rad = (norm * Math.PI) / 180;
+    s.x2 = Math.round(s.x + Math.cos(rad) * len);
+    s.y2 = Math.round(s.y + Math.sin(rad) * len);
+  } else {
+    s.rotation = norm;
+  }
+}
+
+function applyAngleToSelected(deg) {
+  const selected = getSelectedShapes();
+  if (selected.length === 0) return;
+  for (const s of selected) {
+    setShapeAngle(s, deg);
+  }
+  pushHistory();
+  syncGeometryInputs();
+  render();
+}
+
+function stepSelectedAngle(deltaDeg) {
+  const selected = getSelectedShapes();
+  if (selected.length === 0) return;
+  for (const s of selected) {
+    setShapeAngle(s, getShapeAngle(s) + deltaDeg);
+  }
+  pushHistory();
+  syncGeometryInputs();
+  render();
+}
+
 function syncGeometryInputs() {
   const selected = getSelectedShapes();
   const single = selected.length === 1 ? selected[0] : null;
   const inputs = [$('prop-x'), $('prop-y'), $('prop-w'), $('prop-h'), $('prop-label')];
+  const rotInputs = [$('prop-rot'), $('btn-rot-ccw'), $('btn-rot-cw'), ...document.querySelectorAll('[data-angle]')];
   const { unit, pxPerMm } = state.cad;
 
   if (!single) {
@@ -1507,6 +1797,10 @@ function syncGeometryInputs() {
     const layerTag = activeLayer ? `${activeLayer.name}${activeLayer.opacity < 1 ? ` (${Math.round(activeLayer.opacity * 100)}%)` : ''}` : '';
     $('sel-type-badge').textContent = selected.length > 1 ? `${selected.length} selected` : 'None';
     inputs.forEach(inp => { inp.value = ''; inp.disabled = true; });
+    const hasAny = selected.length > 0;
+    $('prop-rot').value = '';
+    rotInputs.forEach(el => { el.disabled = !hasAny; });
+    document.querySelectorAll('[data-angle]').forEach(btn => btn.classList.remove('active'));
     $('prop-dual-readout').textContent = `Scale: ${pxPerMm} px = 1 mm · Type 20mm or 400px`;
     $('status-selection').textContent = selected.length > 1
       ? `${selected.length} shapes selected`
@@ -1514,28 +1808,42 @@ function syncGeometryInputs() {
     return;
   }
 
+  const isLine = single.type === 'line' || single.type === 'arrow';
   const b = getShapeBounds(single);
   const sLayer = getLayerById(single.layerId);
+  const objX = isLine ? b.x : single.x;
+  const objY = isLine ? b.y : single.y;
+  const objW = isLine ? b.w : single.w;
+  const objH = isLine ? b.h : single.h;
+  const angle = getShapeAngle(single);
+
   $('sel-type-badge').textContent = single.type;
-  $('prop-x').value = formatLength(b.x, unit, pxPerMm);
-  $('prop-y').value = formatLength(b.y, unit, pxPerMm);
-  $('prop-w').value = formatLength(b.w, unit, pxPerMm);
-  $('prop-h').value = formatLength(b.h, unit, pxPerMm);
+  $('prop-x').value = formatLength(objX, unit, pxPerMm);
+  $('prop-y').value = formatLength(objY, unit, pxPerMm);
+  $('prop-w').value = formatLength(objW, unit, pxPerMm);
+  $('prop-h').value = formatLength(objH, unit, pxPerMm);
   $('prop-label').value = single.label || '';
   inputs.forEach(inp => { inp.disabled = false; });
 
-  if (single.type === 'line' || single.type === 'arrow') {
+  $('prop-rot').value = formatAngle(angle);
+  rotInputs.forEach(el => { el.disabled = false; });
+  document.querySelectorAll('[data-angle]').forEach(btn => {
+    btn.classList.toggle('active', Math.abs(Number(btn.dataset.angle) - angle) < 0.05);
+  });
+
+  if (isLine) {
     const len = Math.hypot(single.x2 - single.x, single.y2 - single.y);
     const secUnit = unit === 'px' ? 'mm' : 'px';
-    $('prop-dual-readout').textContent = `Length ${formatLength(len, unit, pxPerMm)} · ${formatLength(len, secUnit, pxPerMm)}`;
-  } else if (single.type === 'circle' && Math.abs(b.w - b.h) < 1) {
+    $('prop-dual-readout').textContent = `Length ${formatLength(len, unit, pxPerMm)} · ${formatLength(len, secUnit, pxPerMm)} · ∠ ${formatAngle(angle)}`;
+  } else if (single.type === 'circle' && Math.abs(objW - objH) < 1) {
     const secUnit = unit === 'px' ? 'mm' : 'px';
-    $('prop-dual-readout').textContent = `Ø ${formatLength(b.w, unit, pxPerMm)} (r ${formatLength(b.w / 2, unit, pxPerMm)}) · ${formatLength(b.w, secUnit, pxPerMm)}`;
+    $('prop-dual-readout').textContent = `Ø ${formatLength(objW, unit, pxPerMm)} (r ${formatLength(objW / 2, unit, pxPerMm)}) · ${formatLength(objW, secUnit, pxPerMm)}`;
   } else {
-    $('prop-dual-readout').textContent = formatDualDims(b.w, b.h, unit, pxPerMm);
+    const rotSuffix = angle ? ` · ∠ ${formatAngle(angle)}` : '';
+    $('prop-dual-readout').textContent = `${formatDualDims(objW, objH, unit, pxPerMm)}${rotSuffix}`;
   }
 
-  $('status-selection').textContent = `${sLayer ? sLayer.name + ' · ' : ''}${single.type} · ${formatDualDims(b.w, b.h, unit, pxPerMm)}`;
+  $('status-selection').textContent = `${sLayer ? sLayer.name + ' · ' : ''}${single.type} · ${formatDualDims(objW, objH, unit, pxPerMm)}${angle ? ` · ${formatAngle(angle)}` : ''}`;
 }
 
 function syncCadUI() {
@@ -1567,6 +1875,13 @@ function syncCadUI() {
   const isLocked = pType === 'square' || pType === 'circle';
   $('place-h').disabled = isLocked;
   if (isLocked) $('place-h').value = $('place-w').value;
+
+  // Sync Angle Snap selector & step button labels
+  const step = state.cad.angleSnap ?? 15;
+  $('angle-snap-step').value = String(step);
+  const stepLabel = step > 0 ? step : 15;
+  $('btn-rot-ccw').textContent = `↶ −${stepLabel}°`;
+  $('btn-rot-cw').textContent = `↷ +${stepLabel}°`;
 }
 
 function placeExactShape() {
@@ -2079,14 +2394,18 @@ function downloadSvg() {
       const stroke = s.strokeEnabled ? s.strokeColor : 'none';
       const sw = s.strokeEnabled ? s.strokeWidth : 0;
       const dash = s.strokeDash ? ` stroke-dasharray="${Math.max(4, sw * 2.5)} ${Math.max(3, sw * 2)}"` : '';
+      const rot = s.type !== 'line' && s.type !== 'arrow' ? (s.rotation || 0) : 0;
+      const cx = s.x + (s.w || 0) / 2;
+      const cy = s.y + (s.h || 0) / 2;
+      const rotAttr = rot ? ` transform="rotate(${rot} ${cx} ${cy})"` : '';
 
       if (s.type === 'rect' || s.type === 'square') {
-        parts.push(`    <rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="${s.cornerRadius || 0}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash} />`);
+        parts.push(`    <rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="${s.cornerRadius || 0}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}${rotAttr} />`);
       } else if (s.type === 'circle' || s.type === 'ellipse') {
-        parts.push(`    <ellipse cx="${s.x + s.w / 2}" cy="${s.y + s.h / 2}" rx="${s.w / 2}" ry="${s.h / 2}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash} />`);
+        parts.push(`    <ellipse cx="${cx}" cy="${cy}" rx="${s.w / 2}" ry="${s.h / 2}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}${rotAttr} />`);
       } else if (s.type === 'triangle') {
         const pts = `${s.x + s.w / 2},${s.y} ${s.x + s.w},${s.y + s.h} ${s.x},${s.y + s.h}`;
-        parts.push(`    <polygon points="${pts}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash} />`);
+        parts.push(`    <polygon points="${pts}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}${rotAttr} />`);
       } else if (s.type === 'line' || s.type === 'arrow') {
         const col = s.strokeEnabled ? s.strokeColor : s.fillColor;
         const lw = Math.max(2, s.strokeWidth || 3);
@@ -2103,14 +2422,16 @@ function downloadSvg() {
       } else if (s.type === 'text') {
         const fontSize = Math.max(12, Math.round(s.h * 0.65));
         const col = s.strokeEnabled ? s.strokeColor : s.fillColor;
-        parts.push(`    <text x="${s.x}" y="${s.y + s.h / 2}" fill="${col}" font-family="sans-serif" font-weight="700" font-size="${fontSize}" dominant-baseline="middle">${escapeXml(s.label || 'Label')}</text>`);
+        parts.push(`    <text x="${s.x}" y="${s.y + s.h / 2}" fill="${col}" font-family="sans-serif" font-weight="700" font-size="${fontSize}" dominant-baseline="middle"${rotAttr}>${escapeXml(s.label || 'Label')}</text>`);
       }
 
       if (s.label && s.type !== 'text') {
-        const b = getShapeBounds(s);
         const ink = s.fillEnabled ? getContrastingInk(s.fillColor) : (bg === '#1F2428' ? '#FFFFFF' : '#1A1A18');
-        const cy = s.type === 'triangle' ? b.y + b.h * 0.66 : b.cy;
-        parts.push(`    <text x="${b.cx}" y="${cy}" fill="${ink}" font-family="sans-serif" font-weight="600" font-size="14" text-anchor="middle" dominant-baseline="middle">${escapeXml(s.label)}</text>`);
+        const labelX = s.type === 'line' || s.type === 'arrow' ? (s.x + s.x2) / 2 : cx;
+        const labelY = s.type === 'line' || s.type === 'arrow'
+          ? (s.y + s.y2) / 2
+          : (s.type === 'triangle' ? s.y + s.h * 0.66 : cy);
+        parts.push(`    <text x="${labelX}" y="${labelY}" fill="${ink}" font-family="sans-serif" font-weight="600" font-size="14" text-anchor="middle" dominant-baseline="middle"${rotAttr}>${escapeXml(s.label)}</text>`);
       }
     }
     parts.push('  </g>');
@@ -2132,24 +2453,40 @@ function downloadSvg() {
           if (len >= 8) {
             const mx = ((s.x + s.x2) / 2).toFixed(1);
             const my = ((s.y + s.y2) / 2 - 14).toFixed(1);
-            parts.push(`    <text x="${mx}" y="${my}" fill="${pillText}" font-family="monospace" font-weight="700" font-size="10" text-anchor="middle">${escapeXml(formatLength(len, unit, pxPerMm))}</text>`);
+            const deg = getShapeAngle(s);
+            const lbl = deg !== 0 && deg !== 180
+              ? `${formatLength(len, unit, pxPerMm)} · ${formatAngle(deg)}`
+              : formatLength(len, unit, pxPerMm);
+            parts.push(`    <text x="${mx}" y="${my}" fill="${pillText}" font-family="monospace" font-weight="700" font-size="10" text-anchor="middle">${escapeXml(lbl)}</text>`);
           }
           continue;
         }
-        const b = getShapeBounds(s);
+        const cx = s.x + s.w / 2;
+        const cy = s.y + s.h / 2;
+        const rot = s.rotation || 0;
+        const rotOpen = rot ? `    <g transform="rotate(${rot} ${cx} ${cy})">` : '';
+        const rotClose = rot ? '    </g>' : '';
         const offset = 12;
-        const yLine = b.y - offset >= 12 ? b.y - offset : b.bottom + offset;
-        const isEqualCircle = s.type === 'circle' && Math.abs(b.w - b.h) < 1;
-        const wLabel = isEqualCircle ? `Ø ${formatLength(b.w, unit, pxPerMm)}` : formatLength(b.w, unit, pxPerMm);
-        parts.push(`    <line x1="${b.x}" y1="${yLine}" x2="${b.right}" y2="${yLine}" stroke="${lineCol}" stroke-width="1" />`);
-        parts.push(`    <rect x="${b.cx - 28}" y="${yLine - 8}" width="56" height="16" fill="${pillBg}" stroke="${lineCol}" stroke-width="0.75" />`);
-        parts.push(`    <text x="${b.cx}" y="${yLine}" fill="${pillText}" font-family="monospace" font-weight="700" font-size="10" text-anchor="middle" dominant-baseline="middle">${escapeXml(wLabel)}</text>`);
+        const yLine = rot || s.y - offset >= 12 ? s.y - offset : s.y + s.h + offset;
+        const isEqualCircle = s.type === 'circle' && Math.abs(s.w - s.h) < 1;
+        const wLabel = isEqualCircle ? `Ø ${formatLength(s.w, unit, pxPerMm)}` : formatLength(s.w, unit, pxPerMm);
+        if (rotOpen) parts.push(rotOpen);
+        parts.push(`    <line x1="${s.x}" y1="${yLine}" x2="${s.x + s.w}" y2="${yLine}" stroke="${lineCol}" stroke-width="1" />`);
+        parts.push(`    <rect x="${cx - 28}" y="${yLine - 8}" width="56" height="16" fill="${pillBg}" stroke="${lineCol}" stroke-width="0.75" />`);
+        parts.push(`    <text x="${cx}" y="${yLine}" fill="${pillText}" font-family="monospace" font-weight="700" font-size="10" text-anchor="middle" dominant-baseline="middle">${escapeXml(wLabel)}</text>`);
         if (!isEqualCircle) {
-          const xLine = b.right + offset <= w - 32 ? b.right + offset : b.x - offset;
-          const hLabel = formatLength(b.h, unit, pxPerMm);
-          parts.push(`    <line x1="${xLine}" y1="${b.y}" x2="${xLine}" y2="${b.bottom}" stroke="${lineCol}" stroke-width="1" />`);
-          parts.push(`    <rect x="${xLine - 28}" y="${b.cy - 8}" width="56" height="16" fill="${pillBg}" stroke="${lineCol}" stroke-width="0.75" />`);
-          parts.push(`    <text x="${xLine}" y="${b.cy}" fill="${pillText}" font-family="monospace" font-weight="700" font-size="10" text-anchor="middle" dominant-baseline="middle">${escapeXml(hLabel)}</text>`);
+          const xLine = rot || s.x + s.w + offset <= w - 32 ? s.x + s.w + offset : s.x - offset;
+          const hLabel = formatLength(s.h, unit, pxPerMm);
+          parts.push(`    <line x1="${xLine}" y1="${s.y}" x2="${xLine}" y2="${s.y + s.h}" stroke="${lineCol}" stroke-width="1" />`);
+          parts.push(`    <rect x="${xLine - 28}" y="${cy - 8}" width="56" height="16" fill="${pillBg}" stroke="${lineCol}" stroke-width="0.75" />`);
+          parts.push(`    <text x="${xLine}" y="${cy}" fill="${pillText}" font-family="monospace" font-weight="700" font-size="10" text-anchor="middle" dominant-baseline="middle">${escapeXml(hLabel)}</text>`);
+        }
+        if (rotClose) parts.push(rotClose);
+        if (rot) {
+          const b = getShapeBounds(s);
+          const ay = Math.min(h - 14, b.bottom + 14);
+          parts.push(`    <rect x="${b.cx - 24}" y="${ay - 8}" width="48" height="16" fill="${pillBg}" stroke="${lineCol}" stroke-width="0.75" />`);
+          parts.push(`    <text x="${b.cx}" y="${ay}" fill="${pillText}" font-family="monospace" font-weight="700" font-size="10" text-anchor="middle" dominant-baseline="middle">${escapeXml(`∠ ${formatAngle(rot)}`)}</text>`);
         }
       }
     }
@@ -2442,18 +2779,23 @@ function bindEvents() {
     const s = getPrimarySelected();
     if (!s || state.selectedIds.length !== 1) return;
     const { unit, pxPerMm } = state.cad;
+    const isLine = s.type === 'line' || s.type === 'arrow';
     const b = getShapeBounds(s);
+    const curX = isLine ? b.x : s.x;
+    const curY = isLine ? b.y : s.y;
+    const curW = isLine ? b.w : s.w;
+    const curH = isLine ? b.h : s.h;
     const parsedX = parseLength($('prop-x').value, unit, pxPerMm);
     const parsedY = parseLength($('prop-y').value, unit, pxPerMm);
     const parsedW = parseLength($('prop-w').value, unit, pxPerMm);
     const parsedH = parseLength($('prop-h').value, unit, pxPerMm);
 
-    const x = parsedX !== null ? Math.round(parsedX) : Math.round(b.x);
-    const y = parsedY !== null ? Math.round(parsedY) : Math.round(b.y);
-    const w = parsedW !== null ? Math.max(2, Math.round(parsedW)) : Math.round(b.w);
-    const h = parsedH !== null ? Math.max(2, Math.round(parsedH)) : Math.round(b.h);
+    const x = parsedX !== null ? Math.round(parsedX) : Math.round(curX);
+    const y = parsedY !== null ? Math.round(parsedY) : Math.round(curY);
+    const w = parsedW !== null ? Math.max(2, Math.round(parsedW)) : Math.round(curW);
+    const h = parsedH !== null ? Math.max(2, Math.round(parsedH)) : Math.round(curH);
 
-    if (s.type === 'line' || s.type === 'arrow') {
+    if (isLine) {
       const dx = x - b.x;
       const dy = y - b.y;
       s.x += dx; s.x2 += dx;
@@ -2480,6 +2822,37 @@ function bindEvents() {
         $(id).blur();
       }
     });
+  });
+
+  // Rotation & Angle Snap controls
+  $('angle-snap-step').addEventListener('change', e => {
+    state.cad.angleSnap = Number(e.target.value);
+    saveToStorage();
+    syncCadUI();
+  });
+  const applyRotInput = () => {
+    const parsed = parseAngle($('prop-rot').value);
+    if (parsed !== null) applyAngleToSelected(parsed);
+    else syncGeometryInputs();
+  };
+  $('prop-rot').addEventListener('change', applyRotInput);
+  $('prop-rot').addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      applyRotInput();
+      $('prop-rot').blur();
+    }
+  });
+  $('btn-rot-ccw').addEventListener('click', () => {
+    const step = state.cad.angleSnap > 0 ? state.cad.angleSnap : 15;
+    stepSelectedAngle(-step);
+  });
+  $('btn-rot-cw').addEventListener('click', () => {
+    const step = state.cad.angleSnap > 0 ? state.cad.angleSnap : 15;
+    stepSelectedAngle(step);
+  });
+  document.querySelectorAll('[data-angle]').forEach(btn => {
+    btn.addEventListener('click', () => applyAngleToSelected(Number(btn.dataset.angle)));
   });
   $('prop-label').addEventListener('input', e => {
     const s = getPrimarySelected();

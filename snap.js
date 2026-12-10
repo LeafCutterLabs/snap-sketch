@@ -17,21 +17,47 @@ export function getShapeBounds(s) {
       y: y1,
       w: Math.max(1, x2 - x1),
       h: Math.max(1, y2 - y1),
+      objW: Math.max(1, x2 - x1),
+      objH: Math.max(1, y2 - y1),
       cx: (x1 + x2) / 2,
       cy: (y1 + y2) / 2,
       right: x2,
       bottom: y2,
     };
   }
+  const cx = s.x + s.w / 2;
+  const cy = s.y + s.h / 2;
+  const rot = s.rotation || 0;
+  if (!rot) {
+    return {
+      x: s.x,
+      y: s.y,
+      w: s.w,
+      h: s.h,
+      objW: s.w,
+      objH: s.h,
+      cx,
+      cy,
+      right: s.x + s.w,
+      bottom: s.y + s.h,
+    };
+  }
+  const rad = (rot * Math.PI) / 180;
+  const cos = Math.abs(Math.cos(rad));
+  const sin = Math.abs(Math.sin(rad));
+  const bw = s.w * cos + s.h * sin;
+  const bh = s.w * sin + s.h * cos;
   return {
-    x: s.x,
-    y: s.y,
-    w: s.w,
-    h: s.h,
-    cx: s.x + s.w / 2,
-    cy: s.y + s.h / 2,
-    right: s.x + s.w,
-    bottom: s.y + s.h,
+    x: cx - bw / 2,
+    y: cy - bh / 2,
+    w: bw,
+    h: bh,
+    objW: s.w,
+    objH: s.h,
+    cx,
+    cy,
+    right: cx + bw / 2,
+    bottom: cy + bh / 2,
   };
 }
 
@@ -157,26 +183,28 @@ export function snapDimensionAndEdge({
 
     for (const s of otherShapes) {
       const b = getShapeBounds(s);
-      if (b.w >= 8) {
-        const dw = Math.abs(w - b.w);
+      const refW = b.objW ?? b.w;
+      const refH = b.objH ?? b.h;
+      if (refW >= 8) {
+        const dw = Math.abs(w - refW);
         if (dw < bestDw) {
           bestDw = dw;
-          bestMatchW = { val: b.w, ref: b };
+          bestMatchW = { val: refW, ref: b };
         }
       }
-      if (b.h >= 8) {
-        const dh = Math.abs(h - b.h);
+      if (refH >= 8) {
+        const dh = Math.abs(h - refH);
         if (dh < bestDh) {
           bestDh = dh;
-          bestMatchH = { val: b.h, ref: b };
+          bestMatchH = { val: refH, ref: b };
         }
       }
       // For locked 1:1 shapes (square/circle), also allow matching width to another shape's height or vice versa
-      if (lockSquare && b.h >= 8) {
-        const dwFromH = Math.abs(w - b.h);
+      if (lockSquare && refH >= 8) {
+        const dwFromH = Math.abs(w - refH);
         if (dwFromH < bestDw) {
           bestDw = dwFromH;
-          bestMatchW = { val: b.h, ref: b };
+          bestMatchW = { val: refH, ref: b };
         }
       }
     }

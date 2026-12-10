@@ -366,6 +366,36 @@
           </div>
           <div id="prop-dual-readout" class="dual-readout">Type values like 20mm or 400px</div>
 
+          <!-- Rotation & Angle Snap -->
+          <div class="rotation-controls">
+            <div class="sub-label-row">
+              <span class="sub-label">Rotation</span>
+              <div class="angle-snap-wrap">
+                <span class="sub-label">Snap</span>
+                <select id="angle-snap-step" class="select-input compact angle-snap-select" title="Angle snap increment when rotating">
+                  <option value="15" selected>15°</option>
+                  <option value="30">30°</option>
+                  <option value="45">45°</option>
+                  <option value="5">5°</option>
+                  <option value="0">Free</option>
+                </select>
+              </div>
+            </div>
+            <div class="rot-input-row">
+              <label class="geom-field rot-field"><span>∠</span><input id="prop-rot" type="text" placeholder="0°" disabled /></label>
+              <button id="btn-rot-ccw" class="step-btn compact-step" title="Rotate counter-clockwise by snap step" disabled>↶ −15°</button>
+              <button id="btn-rot-cw" class="step-btn compact-step" title="Rotate clockwise by snap step" disabled>↷ +15°</button>
+            </div>
+            <div class="angle-presets" role="group" aria-label="Standard angles">
+              <button class="num-pill" data-angle="0" disabled>0°</button>
+              <button class="num-pill" data-angle="15" disabled>15°</button>
+              <button class="num-pill" data-angle="30" disabled>30°</button>
+              <button class="num-pill" data-angle="45" disabled>45°</button>
+              <button class="num-pill" data-angle="60" disabled>60°</button>
+              <button class="num-pill" data-angle="90" disabled>90°</button>
+            </div>
+          </div>
+
           <div class="sub-label spaced-top">Label Text</div>
           <input id="prop-label" type="text" class="text-input" placeholder="Optional shape label..." disabled />
 

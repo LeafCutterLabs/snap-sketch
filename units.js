@@ -144,3 +144,67 @@ export function pickScaleBarLength(unit, pxPerMm) {
     label: `${formatNumber(best, 2)} ${unit}`,
   };
 }
+
+// ---------------- Angle & Rotation Helpers ----------------
+
+/**
+ * Normalize any degree value into [0, 360) rounded cleanly.
+ */
+export function normalizeAngle(deg) {
+  if (!Number.isFinite(deg)) return 0;
+  let n = ((deg % 360) + 360) % 360;
+  n = Number(n.toFixed(1));
+  if (n >= 360 || Object.is(n, -0)) n = 0;
+  return n;
+}
+
+/**
+ * Snap an angle (degrees) to the nearest increment (e.g. 15° -> 0, 15, 30, 45, 60, 75, 90...).
+ * Pass step <= 0 or bypass = true for continuous free rotation (0.5° precision).
+ */
+export function snapAngle(deg, step = 15, bypass = false) {
+  if (bypass || !step || step <= 0) {
+    return {
+      angle: normalizeAngle(Math.round(deg * 2) / 2),
+      snapped: false,
+    };
+  }
+  const snappedVal = Math.round(deg / step) * step;
+  return {
+    angle: normalizeAngle(snappedVal),
+    snapped: true,
+  };
+}
+
+/**
+ * Parse a user-entered angle string (e.g. "30", "30°", "-45deg", "22.5").
+ */
+export function parseAngle(raw) {
+  if (raw === null || raw === undefined) return null;
+  const str = String(raw).trim().toLowerCase().replace(/(deg|°)$/g, '').trim();
+  if (!str) return null;
+  const num = Number(str);
+  if (!Number.isFinite(num)) return null;
+  return normalizeAngle(num);
+}
+
+export function formatAngle(deg) {
+  return `${formatNumber(normalizeAngle(deg), 1)}°`;
+}
+
+/**
+ * Rotate point (px, py) around center (cx, cy) by deg degrees clockwise.
+ */
+export function rotatePoint(px, py, cx, cy, deg) {
+  if (!deg) return { x: px, y: py };
+  const rad = (deg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const dx = px - cx;
+  const dy = py - cy;
+  return {
+    x: cx + dx * cos - dy * sin,
+    y: cy + dx * sin + dy * cos,
+  };
+}
+

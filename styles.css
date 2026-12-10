@@ -384,6 +384,61 @@ button {
   text-align: center;
 }
 
+/* Rotation & Angle Controls */
+.rotation-controls {
+  margin-top: 10px;
+}
+
+.angle-snap-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.angle-snap-select {
+  height: 22px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+}
+
+.rot-input-row {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 4px;
+  align-items: center;
+}
+
+.rot-field input {
+  font-family: var(--font-mono);
+}
+
+.step-btn.compact-step {
+  height: 28px;
+  padding: 0 7px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  flex: none;
+}
+
+.step-btn:disabled,
+.num-pill:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.angle-presets {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 3px;
+  margin-top: 5px;
+}
+
+.angle-presets .num-pill {
+  width: 100%;
+  padding: 0 2px;
+  font-size: 10px;
+}
+
 /* Workspace Layout */
 .workspace {
   flex: 1;
